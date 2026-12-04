@@ -109,11 +109,9 @@ impl<D: PickerDelegate> Picker<D> {
                 this.child(Divider::horizontal())
             })
             .child(
-                h_flex()
-                    .h_9()
+                crate::parts::header_row()
+                    .debug_selector(|| "picker-filter-row".into())
                     .px_2p5()
-                    .flex_none()
-                    .overflow_hidden()
                     .child(div().flex_1().child(editor.render(window, cx)))
                     .children(self.delegate.searchbar_trailer(window, cx))
                     .when(self.delegate.supports_multi_select(), |this| {

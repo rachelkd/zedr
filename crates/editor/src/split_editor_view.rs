@@ -2,9 +2,9 @@ use std::{cmp, rc::Rc};
 
 use collections::{HashMap, HashSet};
 use gpui::{
-    AbsoluteLength, AnyElement, App, AvailableSpace, Bounds, Context, DragMoveEvent, Element,
-    Entity, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, Length,
-    ParentElement, Pixels, StatefulInteractiveElement, Styled, TextStyleRefinement, Window, div,
+    AnyElement, App, AvailableSpace, Bounds, Context, DragMoveEvent, Element, Entity,
+    GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, Length, ParentElement,
+    Pixels, StatefulInteractiveElement, Styled, TextStyleRefinement, Window, div,
     linear_color_stop, linear_gradient, point, px, size,
 };
 use multi_buffer::{Anchor, ExcerptBoundaryInfo};
@@ -300,7 +300,7 @@ impl Element for SplitBufferHeadersElement {
             };
         }
 
-        let rem_size = self.rem_size();
+        let rem_size = Some(ui::editor_rem_size(self.style.text.font_size));
         let text_style = TextStyleRefinement {
             font_size: Some(self.style.text.font_size),
             line_height: Some(self.style.text.line_height),
@@ -324,7 +324,7 @@ impl Element for SplitBufferHeadersElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let rem_size = self.rem_size();
+        let rem_size = Some(ui::editor_rem_size(self.style.text.font_size));
         let text_style = TextStyleRefinement {
             font_size: Some(self.style.text.font_size),
             line_height: Some(self.style.text.line_height),
@@ -353,21 +353,6 @@ impl Element for SplitBufferHeadersElement {
 }
 
 impl SplitBufferHeadersElement {
-    fn rem_size(&self) -> Option<Pixels> {
-        match self.style.text.font_size {
-            AbsoluteLength::Pixels(pixels) => {
-                let rem_size_scale = {
-                    let default_font_size_scale = 14. / ui::BASE_REM_SIZE_IN_PX;
-                    let default_font_size_delta = 1. - default_font_size_scale;
-                    1. + default_font_size_delta
-                };
-
-                Some(pixels * rem_size_scale)
-            }
-            AbsoluteLength::Rems(rems) => Some(rems.to_pixels(ui::BASE_REM_SIZE_IN_PX.into())),
-        }
-    }
-
     fn prepaint_inner(
         &mut self,
         bounds: Bounds<Pixels>,

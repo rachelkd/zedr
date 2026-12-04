@@ -1066,6 +1066,8 @@ mod tests {
             use gpui::UpdateGlobal as _;
             settings::SettingsStore::update_global(cx, |store, cx| {
                 store.update_user_settings(cx, |settings| {
+                    settings.theme.ui_font_size = Some(20.0.into());
+                    settings.theme.buffer_font_size = Some(13.0.into());
                     settings
                         .theme
                         .experimental_theme_overrides
@@ -1107,7 +1109,7 @@ mod tests {
             language
         });
 
-        let has_keyword = |cx: &mut EditorLspTestContext, selector| {
+        let keyword_width = |cx: &mut EditorLspTestContext, selector| {
             let bounds = cx.debug_bounds(selector).expect("visible picker element");
             cx.update(|window, cx| {
                 let ink = cx
@@ -1118,15 +1120,19 @@ mod tests {
                     .background_color
                     .unwrap();
                 let bounds = bounds.scale(window.scale_factor());
-                window.painted_quads().iter().any(|quad| {
-                    quad.background == gpui::solid_background(ink)
-                        && bounds.contains(&quad.bounds.center())
-                })
+                window
+                    .painted_quads()
+                    .into_iter()
+                    .find(|quad| {
+                        quad.background == gpui::solid_background(ink)
+                            && bounds.contains(&quad.bounds.center())
+                    })
+                    .map(|quad| quad.bounds.size.width)
             })
         };
         for selector in ["source-match-1", "source-match-4", "navigation-preview"] {
             assert!(
-                !has_keyword(&mut cx, selector),
+                keyword_width(&mut cx, selector).is_none(),
                 "{selector} starts without syntax"
             );
         }
@@ -1138,10 +1144,10 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(
-            has_keyword(&mut cx, "source-match-4"),
+            keyword_width(&mut cx, "source-match-4").is_some(),
             "an unselected file repaints when its parser finishes"
         );
-        assert!(!has_keyword(&mut cx, "source-match-1"));
+        assert!(keyword_width(&mut cx, "source-match-1").is_none());
         cx.update(|_, cx| {
             selected.update(cx, |buffer, cx| buffer.set_language(Some(language), cx))
         });
@@ -1150,7 +1156,7 @@ mod tests {
         assert_eq!(active_picker(&mut cx), Some(picker));
         for selector in ["source-match-1", "source-match-4", "navigation-preview"] {
             assert!(
-                has_keyword(&mut cx, selector),
+                keyword_width(&mut cx, selector).is_some(),
                 "{selector} must repaint with syntax on first open"
             );
         }
@@ -1159,6 +1165,14 @@ mod tests {
             .expect("enclosing function");
         let source = cx.debug_bounds("navigation-preview").unwrap();
         assert!(header.bottom() <= source.top());
+        let filter = cx.debug_bounds("picker-filter-row").unwrap();
+        let preview_width = keyword_width(&mut cx, "preview-symbols").expect("preview keyword");
+        cx.dispatch_action(picker::OpenInNewTab);
+        cx.run_until_parked();
+        let multibuffer_width =
+            keyword_width(&mut cx, "multibuffer-breadcrumbs").expect("multibuffer keyword");
+        assert_eq!(header.bottom(), filter.bottom(), "picker header dividers");
+        assert_eq!(preview_width, multibuffer_width, "symbol keyword width");
     }
 
     #[gpui::test]

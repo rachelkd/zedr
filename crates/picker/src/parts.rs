@@ -4,6 +4,10 @@ use gpui::Entity;
 use project::Project;
 use ui::{CommonAnimationExt, Tooltip, prelude::*};
 
+pub fn header_row() -> Div {
+    h_flex().h_9().flex_none().overflow_hidden()
+}
+
 pub fn project_scan_indicator(
     has_query: bool,
     project: &Entity<Project>,

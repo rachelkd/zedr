@@ -18,7 +18,7 @@ use picker::{MatchLocation, PreviewBackend, PreviewLayout, PreviewSource, Previe
 use project::{Project, ProjectPath, Symbol, Worktree};
 use rope::Point;
 use settings::Settings;
-use ui::{ActiveTheme, Color, Divider, div, prelude::*, v_flex};
+use ui::{ActiveTheme, Color, Divider, div, prelude::*, utils::WithRemSize, v_flex};
 
 use editor::{Editor, EditorSettings, RowHighlightOptions, display_map::HighlightKey};
 use multi_buffer::{
@@ -635,22 +635,25 @@ impl Render for EditorPreview {
         v_flex()
             .size_full()
             .when(!self.symbols.is_empty(), |this| {
+                let style = ui::utils::buffer_text_style(cx);
+                let symbols = editor::breadcrumb_segments(
+                    self.symbols.clone(),
+                    Some(style.font()),
+                    false,
+                    window,
+                    cx,
+                );
                 this.child(
-                    h_flex()
+                    picker::parts::header_row()
                         .id("preview-symbols")
                         .debug_selector(|| "preview-symbols".into())
                         .w_full()
-                        .flex_none()
-                        .overflow_hidden()
                         .px_2()
-                        .py_1()
-                        .child(editor::breadcrumb_segments(
-                            self.symbols.clone(),
-                            Some(ui::utils::buffer_text_style(cx).font()),
-                            false,
-                            window,
-                            cx,
-                        )),
+                        .child(
+                            WithRemSize::new(ui::editor_rem_size(style.font_size))
+                                .text_ui(cx)
+                                .child(symbols),
+                        ),
                 )
                 .child(Divider::horizontal())
             })

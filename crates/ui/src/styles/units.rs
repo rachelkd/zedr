@@ -1,4 +1,4 @@
-use gpui::{Length, Rems, Window, rems};
+use gpui::{AbsoluteLength, Length, Pixels, Rems, Window, rems};
 
 /// The base size of a rem, in pixels.
 pub const BASE_REM_SIZE_IN_PX: f32 = 16.;
@@ -12,6 +12,18 @@ pub const BASE_REM_SIZE_IN_PX: f32 = 16.;
 #[inline(always)]
 pub fn rems_from_px(px: impl Into<f32>) -> Rems {
     rems(px.into() / BASE_REM_SIZE_IN_PX)
+}
+
+/// The rem size used for UI that scales with the editor's buffer font.
+pub fn editor_rem_size(font_size: AbsoluteLength) -> Pixels {
+    match font_size {
+        AbsoluteLength::Pixels(pixels) => {
+            // The editor compensates for UI text's 14px default on a 16px base.
+            let default_ui_scale = 14. / BASE_REM_SIZE_IN_PX;
+            pixels * (1. + (1. - default_ui_scale))
+        }
+        AbsoluteLength::Rems(rems) => rems.to_pixels(BASE_REM_SIZE_IN_PX.into()),
+    }
 }
 
 /// Returns a [`Length`] corresponding to the specified percentage of the viewport's width.
