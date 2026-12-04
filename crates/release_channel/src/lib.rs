@@ -91,6 +91,10 @@ struct GlobalAppVersion(Version);
 
 impl Global for GlobalAppVersion {}
 
+struct GlobalDisplayVersion(Version);
+
+impl Global for GlobalDisplayVersion {}
+
 /// The version of Zed.
 pub struct AppVersion;
 
@@ -131,6 +135,21 @@ impl AppVersion {
         } else {
             Version::new(0, 0, 0)
         }
+    }
+
+    /// Returns the version shown to people and compared by Zedr's updater. Zedr releases number
+    /// their own patches, while [`AppVersion::global`] keeps upstream's version for zed.dev and
+    /// remote servers.
+    pub fn display(cx: &App) -> Version {
+        match cx.try_global::<GlobalDisplayVersion>() {
+            Some(version) => version.0.clone(),
+            None => Self::global(cx),
+        }
+    }
+
+    /// Sets the version returned by [`AppVersion::display`].
+    pub fn set_display(version: Version, cx: &mut App) {
+        cx.set_global(GlobalDisplayVersion(version));
     }
 }
 

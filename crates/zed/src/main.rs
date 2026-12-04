@@ -316,10 +316,15 @@ fn main() {
     let app_commit_sha =
         option_env!("ZED_COMMIT_SHA").map(|commit_sha| AppCommitSha::new(commit_sha.to_string()));
     let app_version = AppVersion::load(env!("CARGO_PKG_VERSION"), version, app_commit_sha.clone());
+    let display_version = AppVersion::load(
+        option_env!("ZEDR_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
+        version,
+        app_commit_sha.clone(),
+    );
 
     if args.system_specs {
         let system_specs = system_specs::SystemSpecs::new_stateless(
-            app_version,
+            display_version,
             app_commit_sha,
             *release_channel::RELEASE_CHANNEL,
             client::telemetry::guessed_os_name(),
@@ -501,6 +506,7 @@ fn main() {
         zed_actions::init();
 
         release_channel::init(app_version, cx);
+        AppVersion::set_display(display_version, cx);
         gpui_tokio::init(cx);
         if let Some(app_commit_sha) = app_commit_sha {
             AppCommitSha::set_global(app_commit_sha, cx);

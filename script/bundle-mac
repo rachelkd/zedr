@@ -141,6 +141,10 @@ trap - EXIT
 popd
 echo "Bundled ${app_path}"
 
+if [[ -n "${ZEDR_VERSION:-}" ]]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${ZEDR_VERSION}" "${app_path}/Contents/Info.plist"
+fi
+
 # DocumentTypes.plist references CFBundleTypeIconFile "Document", so the bundle must contain Document.icns.
 # We use the app icon as a placeholder document icon for now.
 document_icon_source="crates/zed/resources/Document.icns"

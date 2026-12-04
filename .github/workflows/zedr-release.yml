@@ -21,25 +21,49 @@ jobs:
       upstream: ${{ steps.check.outputs.upstream }}
       commit: ${{ steps.check.outputs.commit }}
       base: ${{ steps.check.outputs.base }}
+      previous: ${{ steps.check.outputs.previous }}
+      version: ${{ steps.check.outputs.version }}
       needed: ${{ steps.check.outputs.needed }}
     steps:
       - id: check
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_QUERY: >-
-            query($owner:String!, $repo:String!, $tag:String!)
-              { repository(owner:$owner, name:$repo) { release(tagName:$tag) { isDraft } } }
         run: |
           set -euo pipefail
           upstream=$(gh api repos/zed-industries/zed/releases/latest --jq .tag_name)
-          [[ $upstream =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ $upstream =~ ^v([0-9]+\.[0-9]+)\.[0-9]+$ ]] || { echo "Unexpected upstream tag $upstream." >&2; exit 1; }
+          upstream_minor=${BASH_REMATCH[1]}
           commit=$(gh api "repos/zed-industries/zed/commits/$upstream" --jq .sha)
           base=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/zedr" --jq .object.sha)
-          tag="$upstream-zedr.${base:0:12}"
-          needed=$(gh api graphql -F owner="$GITHUB_REPOSITORY_OWNER" -F repo="${GITHUB_REPOSITORY#*/}" -F tag="$tag" \
-            -f query="$RELEASE_QUERY" \
-            --jq '.data.repository.release | . == null or .isDraft')
-          printf 'upstream=%s\ncommit=%s\nbase=%s\nneeded=%s\n' "$upstream" "$commit" "$base" "$needed" >> "$GITHUB_OUTPUT"
+          # A 404 means no Zedr release is published yet. Other failures stop the run.
+          if ! previous=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>"$RUNNER_TEMP/gh-error"); then
+            cat "$RUNNER_TEMP/gh-error" >&2
+            grep -qF '(HTTP 404)' "$RUNNER_TEMP/gh-error"
+            previous=''
+          fi
+          needed=true
+          if [[ -z $previous ]]; then
+            version=${upstream#v}
+          else
+            [[ $previous =~ ^v(([0-9]+\.[0-9]+)\.([0-9]+))-zedr\.[0-9a-f]{12}$ ]] || { echo "Unexpected Zedr tag $previous." >&2; exit 1; }
+            previous_version=${BASH_REMATCH[1]} previous_minor=${BASH_REMATCH[2]} previous_patch=${BASH_REMATCH[3]}
+            # Zedr numbers its own patches. Only a new upstream major or minor version changes the rest.
+            if [[ $upstream_minor == "$previous_minor" ]]; then
+              version="$previous_minor.$((previous_patch + 1))"
+            elif [[ $(printf '%s\n' "$previous_minor" "$upstream_minor" | sort -V | tail -1) == "$upstream_minor" ]]; then
+              version="$upstream_minor.0"
+            else
+              echo "Upstream $upstream is older than Zedr $previous_version." >&2
+              exit 1
+            fi
+            if [[ $(gh api "repos/$GITHUB_REPOSITORY/commits/$previous" --jq .sha) == "$base" ]]; then
+              integration=$(gh api "repos/$GITHUB_REPOSITORY/compare/$commit...$base?per_page=1" --jq .status)
+              if [[ $integration == ahead || $integration == identical ]]; then
+                needed=false
+              fi
+            fi
+          fi
+          printf '%s=%s\n' upstream "$upstream" commit "$commit" base "$base" previous "$previous" version "$version" needed "$needed" >> "$GITHUB_OUTPUT"
 
   build:
     needs: check
@@ -88,6 +112,8 @@ jobs:
             fi
           done
       - run: script/build-macos
+        env:
+          ZEDR_VERSION: ${{ needs.check.outputs.version }}
       - name: Collect the tested commit, app and source
         env:
           BASE: ${{ needs.check.outputs.base }}
@@ -129,18 +155,55 @@ jobs:
           BASE: ${{ needs.check.outputs.base }}
           CANDIDATE: ${{ needs.build.outputs.candidate }}
           UPSTREAM: ${{ needs.check.outputs.upstream }}
+          COMMIT: ${{ needs.check.outputs.commit }}
+          PREVIOUS: ${{ needs.check.outputs.previous }}
+          VERSION: ${{ needs.check.outputs.version }}
         run: |
           set -euo pipefail
           sha256sum --check SHA256SUMS
           if [[ "$BASE" != "$CANDIDATE" ]]; then
-            git fetch ./integration.bundle refs/heads/release-candidate
+            git fetch "$PWD/integration.bundle" refs/heads/release-candidate
             test "$(git rev-parse FETCH_HEAD)" = "$CANDIDATE"
           fi
           git merge-base --is-ancestor "$BASE" "$CANDIDATE"
-          tag="$UPSTREAM-zedr.${CANDIDATE:0:12}"
-          git push --atomic origin "$CANDIDATE:refs/heads/zedr" "$CANDIDATE:refs/tags/$tag"
-          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Zedr $UPSTREAM" --notes "Apple Silicon build of Zedr based on upstream $UPSTREAM."
+          # A release published since the check already used this version. A 404 means none is published yet.
+          latest_is_previous() {
+            local latest
+            if ! latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>"$RUNNER_TEMP/gh-error"); then
+              grep -qF '(HTTP 404)' "$RUNNER_TEMP/gh-error" || { cat "$RUNNER_TEMP/gh-error" >&2; return 1; }
+              latest=''
+            fi
+            if [[ $latest != "$PREVIOUS" ]]; then
+              echo "The latest release is ${latest:-missing}, not ${PREVIOUS:-missing}." >&2
+              return 1
+            fi
+          }
+          latest_is_previous
+          git push origin "$CANDIDATE:refs/heads/zedr"
+          tag="v$VERSION-zedr.${CANDIDATE:0:12}"
+          # A failed run leaves this commit's draft, so a retry reuses it. Other drafts are left alone.
+          targets=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+            --jq ".[] | select(.draft and .tag_name == \"$tag\") | .target_commitish")
+          if [[ -z $targets ]]; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$CANDIDATE"
+          elif [[ $targets != "$CANDIDATE" ]]; then
+            echo "The draft for $tag must be the only one and target $CANDIDATE." >&2
+            exit 1
           fi
           gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber Zedr-arm64.dmg zedr-source.tar.gz SHA256SUMS
-          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          ../script/zedr-release-notes "$PREVIOUS" "$CANDIDATE" "$UPSTREAM" "$COMMIT" > "$RUNNER_TEMP/notes.md"
+          # Publish only the tested commit, while it is still the branch head and the release would be new.
+          latest_is_previous
+          head=$(git ls-remote origin refs/heads/zedr | cut -f1)
+          if [[ $head != "$CANDIDATE" ]]; then
+            echo "zedr moved to $head after testing $CANDIDATE." >&2
+            exit 1
+          fi
+          tagged=$(git ls-remote origin "refs/tags/$tag" | cut -f1)
+          if [[ -n $tagged && $tagged != "$CANDIDATE" ]]; then
+            echo "Tag $tag points to $tagged, not $CANDIDATE." >&2
+            exit 1
+          fi
+          # Publishing the draft creates its tag at the target commit.
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest --title "Zedr v$VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          test "$(git ls-remote origin "refs/tags/$tag" | cut -f1)" = "$CANDIDATE"

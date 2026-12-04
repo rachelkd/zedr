@@ -35,7 +35,7 @@ impl SystemSpecs {
         os_name: String,
         os_version: String,
     ) -> Task<Self> {
-        let app_version = AppVersion::global(cx).to_string();
+        let app_version = AppVersion::display(cx).to_string();
         let release_channel = ReleaseChannel::global(cx);
         let system = System::new_with_specifics(
             RefreshKind::nothing().with_memory(MemoryRefreshKind::everything()),

@@ -35,7 +35,9 @@ For the first install, or to upgrade a build that asks you to download a DMG man
 
 After that, Zedr checks the fork’s latest release on startup and hourly when `auto_update` is enabled. Choose **Check for Updates** to check manually, then **Restart to Update** when the download is ready. This includes Zedr fixes between upstream releases.
 
-Zedr uses the same `~/.config/zed` settings, keybindings, and themes as stock Zed. Both use the extensions and saved workspaces in `~/Library/Application Support/Zed`, including the stable database at `db/0-stable/db.sqlite`. Run one stable app at a time. When switching between them, matching upstream versions avoids issues with database migrations. The stock CLI can open a project in Zedr with `zed --zed /Applications/Zedr.app .`.
+Zedr numbers its own releases. The major and minor versions follow upstream Zed, and each Zedr release adds one to the patch version, so Zedr 1.31.2 can be based on Zed 1.31.0 or 1.31.1. A new upstream major or minor version starts at `X.Y.0`. Each release's notes end with the upstream Zed version and commit it is based on.
+
+Zedr uses the same `~/.config/zed` settings, keybindings, and themes as stock Zed. Both use the extensions and saved workspaces in `~/Library/Application Support/Zed`, including the stable database at `db/0-stable/db.sqlite`. Run one stable app at a time. When switching between them, match stock Zed to the upstream version in the Zedr release notes to avoid issues with database migrations. The stock CLI can open a project in Zedr with `zed --zed /Applications/Zedr.app .`.
 
 ## Develop locally
 
@@ -49,11 +51,15 @@ cd zedr
 git remote add upstream git@github.com-personal:zed-industries/zed.git
 ```
 
-Run `./script/build-macos` on Apple Silicon with the macOS 26 or newer SDK, Rustup, CMake and Node.js. It tests the editor, navigation pickers and updater, builds the app, and verifies its bundle identity, ad hoc signature and disk image. The app is in `target/aarch64-apple-darwin/release/dmg/Zedr.app` and the installer is `.build/Zedr-arm64.dmg`.
+Run `./script/build-macos` on Apple Silicon with the macOS 26 or newer SDK, Rustup, CMake and Node.js. It tests the editor, navigation pickers and updater, builds the app, and verifies its bundle identity, version, ad hoc signature and disk image. The app is in `target/aarch64-apple-darwin/release/dmg/Zedr.app` and the installer is `.build/Zedr-arm64.dmg`.
+
+Without `ZEDR_VERSION`, the app reports the upstream version from `crates/zed/Cargo.toml`. To reproduce a release, set its version, for example `ZEDR_VERSION=1.31.1 ./script/build-macos`. Zedr shows and updates by that version, while zed.dev services and remote servers still get the upstream version.
 
 ## Release updates
 
-The fork's release branch is `zedr`. The [Zedr release workflow](.github/workflows/zedr-release.yml) checks the latest upstream stable tag daily at 08:17 UTC, on pushes to `zedr`, and on manual dispatch. It merges upstream into a candidate, builds and tests that commit, then fast-forwards `zedr` and publishes its DMG, matching source and SHA-256 checksums. A merge conflict, failed check or concurrent branch update stops publication. If upstream changes workflow files, a repository secret named `ZEDR_RELEASE_TOKEN` can supply a fine-grained token for this fork with Contents and Workflows write access.
+The fork's release branch is `zedr`. The [Zedr release workflow](.github/workflows/zedr-release.yml) checks the latest upstream stable tag daily at 08:17 UTC, on pushes to `zedr`, and on manual dispatch. It releases when `zedr` has commits since the latest Zedr release or doesn't contain the latest upstream release. It merges upstream into a candidate, builds and tests that commit, then fast-forwards `zedr` and publishes its DMG, matching source and SHA-256 checksums as `Zedr vX.Y.Z` with the tag `vX.Y.Z-zedr.<commit>`. The notes list each new commit's `Release Notes:` bullets, or its subject if it has none, under **New features** and **Bug fixes**.
+
+A merge conflict, failed check, concurrent branch update or newer published release stops publication. If a run fails after moving `zedr`, the next run uses the same version number, and a retry of the same commit reuses its draft. The workflow never deletes drafts, so delete stale ones by hand. A rerun with nothing new publishes nothing. If upstream changes workflow files, a repository secret named `ZEDR_RELEASE_TOKEN` can supply a fine-grained token for this fork with Contents and Workflows write access.
 
 ---
 

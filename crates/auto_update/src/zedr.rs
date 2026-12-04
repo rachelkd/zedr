@@ -80,7 +80,7 @@ pub(super) async fn available_update(
             if current_sha.starts_with(sha) {
                 return Ok(None);
             }
-            // Fork fixes can share an upstream version. Only install a descendant of the running build.
+            // Builds of other commits can share this version. Only install a descendant of the running build.
             let url = format!(
                 "{api}/compare/{current_sha}...{}?per_page=1&page=2",
                 release.tag_name
@@ -187,31 +187,32 @@ mod tests {
     };
 
     const REPO: &str = "rachelkd/zedr";
-    const TAG: &str = "v1.31.0-zedr.abcdef012345";
+    const TAG: &str = "v1.31.1-zedr.abcdef012345";
     const INSTALLED_SHA: &str = "1111111111111111111111111111111111111111";
-    const DOWNLOAD: &str = "https://github.com/rachelkd/zedr/releases/download/v1.31.0-zedr.abcdef012345/Zedr-arm64.dmg";
+    const DOWNLOAD: &str = "https://github.com/rachelkd/zedr/releases/download/v1.31.1-zedr.abcdef012345/Zedr-arm64.dmg";
 
     fn release(digest: &str) -> serde_json::Value {
         json!({"tag_name": TAG, "assets": [{"name": DMG, "browser_download_url": DOWNLOAD, "digest": format!("sha256:{digest}")}]})
     }
 
     #[test]
-    fn checks_commit_order_for_updates_with_the_same_upstream_version() {
+    fn checks_commit_order_for_updates_with_the_same_version() {
         smol::block_on(async {
             for (version, installed, comparison, expected) in [
+                ("1.31.0", None, None, true),
                 ("1.30.0", None, None, true),
                 ("1.32.0", None, None, false),
                 (
-                    "1.31.0+stable.1.abcdef012345",
+                    "1.31.1+stable.1.abcdef012345",
                     Some("abcdef0123456789"),
                     None,
                     false,
                 ),
-                ("1.31.0", None, None, false),
-                ("1.31.0", Some(INSTALLED_SHA), Some("ahead"), true),
-                ("1.31.0", Some(INSTALLED_SHA), Some("behind"), false),
-                ("1.31.0", Some(INSTALLED_SHA), Some("diverged"), false),
-                ("1.31.0", Some(INSTALLED_SHA), Some("unpublished"), false),
+                ("1.31.1", None, None, false),
+                ("1.31.1", Some(INSTALLED_SHA), Some("ahead"), true),
+                ("1.31.1", Some(INSTALLED_SHA), Some("behind"), false),
+                ("1.31.1", Some(INSTALLED_SHA), Some("diverged"), false),
+                ("1.31.1", Some(INSTALLED_SHA), Some("unpublished"), false),
             ] {
                 let client = FakeHttpClient::create(move |req| async move {
                     assert_eq!(req.uri().host(), Some("api.github.com"));
@@ -355,7 +356,7 @@ mod tests {
         assert_eq!(
             updater.read_with(cx, |updater, _| updater.status()),
             AutoUpdateStatus::Updated {
-                version: Version::parse("1.31.0+zedr.abcdef012345").unwrap()
+                version: Version::parse("1.31.1+zedr.abcdef012345").unwrap()
             }
         );
         assert_eq!(requests.load(AtomicOrdering::SeqCst), 2);

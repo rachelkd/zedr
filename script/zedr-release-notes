@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Prints the notes for a Zedr release from the fork's commits since the previous release.
+# Commits describe user-facing changes in a `Release Notes:` section, as upstream's do.
+set -euo pipefail
+
+if [[ $# -ne 4 ]]; then
+    echo "Usage: $0 <previous release or ''> <candidate> <upstream tag> <upstream commit>" >&2
+    exit 1
+fi
+previous=$1 candidate=$2 upstream=$3 upstream_commit=$4
+features='' fixes=''
+# Matches "Fixed …", "Fix …", "editor: Fix …" and Conventional Commits like "fix(editor): …".
+fix='^(fix(\(.*\))?!?:|([a-z0-9_]+: )?[Ff]ix(ed|es)?( |$))'
+
+add() {
+    if [[ $1 == N/A* ]]; then
+        return
+    elif [[ $1 =~ $fix ]]; then
+        fixes+="- $1"$'\n'
+    else
+        features+="- $1"$'\n'
+    fi
+}
+
+# Excluding the upstream commit skips its history and leaves only the fork's commits.
+commits=$(git rev-list --reverse --no-merges "$candidate" ${previous:+"^$previous"} "^$upstream_commit")
+if [[ -n $previous ]] && ! git merge-base --is-ancestor "$upstream_commit" "$previous"; then
+    add "Updated to Zed $upstream."
+fi
+for commit in $commits; do
+    message=$(git show -s --format=%B "$commit")
+    if notes=$(awk '
+        /^Release Notes:[[:space:]]*$/ { section = 1; next }
+        !section { next }
+        /^- / { if (note != "") print note; note = substr($0, 3); found = 1; next }
+        /^[[:space:]]+[^[:space:]]/ && note != "" { sub(/^[[:space:]]+/, " "); note = note $0; next }
+        /^[[:space:]]*$/ { next }
+        { exit }
+        END { if (note != "") print note; exit !found }' <<< "$message"); then
+        while IFS= read -r note; do
+            add "$note"
+        done <<< "$notes"
+    else
+        # Older commits have no release notes section, so their subject describes the change.
+        add "$(git show -s --format=%s "$commit")"
+    fi
+done
+
+features=${features:-$'No new features.\n'}
+fixes=${fixes:-$'No bug fixes.\n'}
+printf '## New features\n\n%s\n## Bug fixes\n\n%s\n' "$features" "$fixes"
+printf 'Based on [Zed %s](https://github.com/zed-industries/zed/releases/tag/%s) (zed-industries/zed@%s).\n' \
+    "$upstream" "$upstream" "$upstream_commit"

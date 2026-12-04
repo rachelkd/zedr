@@ -7,6 +7,10 @@ if [[ $(uname -s) != Darwin || $(uname -m) != arm64 || $(<crates/zed/RELEASE_CHA
     echo 'This build requires Apple Silicon and a Zed stable release checkout.' >&2
     exit 1
 fi
+if [[ -n ${ZEDR_VERSION:-} && ! $ZEDR_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo 'ZEDR_VERSION must be a version like 1.31.1.' >&2
+    exit 1
+fi
 
 mkdir -p .build
 
@@ -32,7 +36,9 @@ release_dir=target/aarch64-apple-darwin/release
 app="$release_dir/dmg/Zedr.app"
 codesign --verify --deep --strict '-R=identifier "com.rachelkd.zed-smooth"' "$app"
 lipo -verify_arch arm64 "$app/Contents/MacOS/zed"
-"$app/Contents/MacOS/cli" --version
+version=${ZEDR_VERSION:-$(awk -F'"' '/^version = "/ { print $2; exit }' crates/zed/Cargo.toml)}
+"$app/Contents/MacOS/cli" --version | grep -F "Zed $version "
+"$app/Contents/MacOS/zed" --system-specs | grep -F "Zed: v$version+"
 "$app/Contents/MacOS/zed" --dump-all-actions | python3 -c '
 import json, re, sys
 from pathlib import Path

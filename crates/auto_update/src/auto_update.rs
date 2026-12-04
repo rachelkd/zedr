@@ -283,7 +283,7 @@ pub fn init(client: Arc<Client>, cx: &mut App) {
     })
     .detach();
 
-    let version = release_channel::AppVersion::global(cx);
+    let version = release_channel::AppVersion::display(cx);
     let auto_updater = cx.new(|cx| {
         let updater = AutoUpdater::new(version, client, cx);
 
@@ -354,7 +354,7 @@ pub fn check(_: &Check, window: &mut Window, cx: &mut App) {
 pub fn external_release_notes_url(cx: &App) -> Option<String> {
     if let Some(repository) = zedr::REPOSITORY {
         let releases = format!("https://github.com/{repository}/releases");
-        let version = release_channel::AppVersion::global(cx);
+        let version = release_channel::AppVersion::display(cx);
         let Some(sha) = AppCommitSha::try_global(cx) else {
             return Some(releases);
         };

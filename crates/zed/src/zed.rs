@@ -1565,8 +1565,9 @@ fn open_about_window(cx: &mut App) {
         fn new(cx: &mut Context<Self>) -> Self {
             let release_channel = ReleaseChannel::global(cx);
             let release_channel_name = release_channel.display_name();
-            let full_version: SharedString = AppVersion::global(cx).to_string().into();
-            let version = env!("CARGO_PKG_VERSION");
+            let version = AppVersion::display(cx);
+            let full_version: SharedString = version.to_string().into();
+            let version = format!("{}.{}.{}", version.major, version.minor, version.patch);
 
             let debug = if cfg!(debug_assertions) {
                 "(debug)"
