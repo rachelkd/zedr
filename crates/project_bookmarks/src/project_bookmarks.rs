@@ -93,7 +93,7 @@ impl ProjectBookmarksDelegate {
         } = bookmark_match;
 
         (
-            HighlightedLabel::new(label.clone(), positions.clone()),
+            HighlightedLabel::new(label.clone(), positions.clone()).size(LabelSize::Buffer),
             h_flex()
                 .min_w_0()
                 .child(
@@ -112,6 +112,8 @@ impl ProjectBookmarksDelegate {
 }
 
 impl PickerDelegate for ProjectBookmarksDelegate {
+    const SOURCE_NAVIGATION: bool = true;
+
     type ListItem = ListItem;
 
     fn name() -> &'static str {

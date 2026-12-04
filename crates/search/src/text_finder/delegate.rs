@@ -32,22 +32,18 @@ use editor::{Editor, MultiBufferSnapshot, PathKey, multibuffer_context_lines};
 use file_icons::FileIcons;
 use futures::StreamExt;
 use gpui::{
-    AnyElement, App, AppContext, AsyncApp, ClickEvent, DismissEvent, EntityId, HighlightStyle,
-    Modifiers, StyledText, Task, TextStyle, prelude::*,
+    AnyElement, App, AppContext, AsyncApp, ClickEvent, DismissEvent, EntityId, Modifiers, Task,
+    prelude::*,
 };
 use gpui::{Entity, FocusHandle, WeakEntity};
-use language::{Buffer, Language, LanguageAwareStyling};
+use language::{Buffer, Language};
 use picker::{Picker, PickerDelegate};
 use project::{Project, ProjectPath, Search};
 use project::{SearchResults, search::SearchQuery, search::SearchResult};
 use settings::Settings;
 use smol::future::yield_now;
 use text::Anchor;
-use theme_settings::ThemeSettings;
-use ui::{
-    Disclosure, Divider, FluentBuilder, ListItem, ListItemSpacing, Toggleable, Tooltip, prelude::*,
-    text_for_keystroke,
-};
+use ui::{Disclosure, Divider, FluentBuilder, Toggleable, Tooltip, prelude::*, text_for_keystroke};
 use util::ResultExt;
 use workspace::SplitDirection;
 use workspace::Workspace;
@@ -65,6 +61,7 @@ pub struct Delegate {
     /// handed off to the project search; [`Self::entries`] is a grouped view
     /// derived from it for rendering.
     pub(crate) matches: Vec<SearchMatch>,
+    pub(super) search_buffers: Option<Vec<Entity<Buffer>>>,
     /// Display rows derived from [`Self::matches`]: a non-selectable header per
     /// file, its matches, and separators between groups. Rebuilt via
     /// [`Delegate::rebuild_entries`] whenever `matches` changes. `selected_index`
@@ -315,6 +312,7 @@ impl Delegate {
                 project_search_view: project_search,
                 focus_handle: cx.focus_handle(),
                 matches: Vec::new(),
+                search_buffers: None,
                 entries: Vec::new(),
                 selected_index: 0,
                 cancel_flag: Arc::new(AtomicBool::new(false)),
@@ -725,9 +723,19 @@ const SEARCH_DEBOUNCE: Duration = Duration::from_millis(100);
 const CLICK_THRESHOLD: Duration = Duration::from_millis(50);
 const DOUBLE_CLICK_THRESHOLD: Duration = Duration::from_millis(300);
 const SEARCH_RESULTS_BATCH_SIZE: usize = 256;
-const MAX_MATCH_CONTEXT_BYTES: usize = 512;
 
 impl PickerDelegate for Delegate {
+    const SOURCE_NAVIGATION: bool = true;
+
+    fn open_in_new_tab(
+        &mut self,
+        _preview: &picker::Preview,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) {
+        window.dispatch_action(Box::new(super::ToProjectSearch), cx);
+    }
+
     type ListItem = AnyElement;
 
     fn name() -> &'static str {
@@ -1068,7 +1076,7 @@ impl Delegate {
         ix: usize,
         selected: bool,
         checkbox: Option<AnyElement>,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<AnyElement> {
         match self.entries.get(ix)? {
@@ -1184,40 +1192,21 @@ impl Delegate {
             Entry::Match(match_index) => {
                 let search_match = self.matches.get(*match_index)?;
                 Some(
-                    ListItem::new(ix)
-                        .spacing(ListItemSpacing::Sparse)
-                        .inset(true)
-                        .toggle_state(selected)
-                        .when_some(checkbox, |this, checkbox| this.start_slot(checkbox))
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .min_w_0()
-                                .gap_2p5()
-                                .text_sm()
-                                .child(
-                                    h_flex()
-                                        .w(rems(
-                                            (self.max_line_number.max(1).ilog10() + 1) as f32 * 0.5,
-                                        ))
-                                        .justify_end()
-                                        .child(
-                                            Label::new(search_match.line_number.to_string()).color(
-                                                Color::Custom(
-                                                    cx.theme().colors().text_muted.opacity(0.5),
-                                                ),
-                                            ),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .child(render_matched_line(search_match, cx)),
-                                ),
-                        )
-                        .into_any_element(),
+                    picker_preview::source_line_item(
+                        ix,
+                        search_match.line_number,
+                        self.max_line_number,
+                        picker_preview::matched_source_line(
+                            &search_match.buffer,
+                            &search_match.anchor_range,
+                            cx,
+                        ),
+                        window,
+                        cx,
+                    )
+                    .toggle_state(selected)
+                    .when_some(checkbox, |this, checkbox| this.start_slot(checkbox))
+                    .into_any_element(),
                 )
             }
         }
@@ -1331,117 +1320,6 @@ async fn stream_results_to_picker(
     None
 }
 
-/// Byte range around the match to render: a bounded slice of the matched line so rendering never scales with line length.
-fn matched_line_window(
-    snapshot: &language::BufferSnapshot,
-    match_range: &Range<usize>,
-    column: u32,
-) -> Range<usize> {
-    let line_start = match_range.start.saturating_sub(column as usize);
-    let row = snapshot.offset_to_point(match_range.start).row;
-    let line_end = snapshot.point_to_offset(text::Point::new(row, snapshot.line_len(row)));
-    let start = snapshot.clip_offset(
-        match_range
-            .start
-            .saturating_sub(MAX_MATCH_CONTEXT_BYTES)
-            .max(line_start),
-        text::Bias::Left,
-    );
-    let end = snapshot.clip_offset(
-        (match_range.end + MAX_MATCH_CONTEXT_BYTES).min(line_end),
-        text::Bias::Right,
-    );
-    start..end
-}
-
-/// Renders the matched source line with syntax highlighting, overlaying the
-/// search match with a highlighted background and bold weight.
-fn render_matched_line(search_match: &SearchMatch, cx: &App) -> StyledText {
-    let settings = ThemeSettings::get_global(cx);
-    let text_style = TextStyle {
-        color: cx.theme().colors().text,
-        font_family: settings.buffer_font.family.clone(),
-        font_features: settings.buffer_font.features.clone(),
-        font_fallbacks: settings.buffer_font.fallbacks.clone(),
-        font_size: settings.buffer_font_size(cx).into(),
-        font_weight: settings.buffer_font.weight,
-        line_height: relative(1.),
-        ..Default::default()
-    };
-    let search_match_style = HighlightStyle {
-        background_color: Some(cx.theme().colors().search_match_background),
-        font_weight: Some(gpui::FontWeight::BOLD),
-        ..Default::default()
-    };
-
-    let snapshot = search_match.buffer.read(cx).snapshot();
-
-    // Render a bounded window around the match, not the whole line,
-    // so a minified single-line file stays cheap.
-    let line_start_abs = search_match
-        .range
-        .start
-        .saturating_sub(search_match.match_start_byte_column as usize);
-    let window = matched_line_window(
-        &snapshot,
-        &search_match.range,
-        search_match.match_start_byte_column,
-    );
-    let window_text: String = snapshot.text_for_range(window.clone()).collect();
-
-    // Trim leading indentation only when the window starts at the line start;
-    // a mid-line window already begins on content.
-    let trim_offset = if window.start == line_start_abs {
-        window_text.len() - window_text.trim_start().len()
-    } else {
-        0
-    };
-    let visible_start_abs = window.start + trim_offset;
-    let visible_end_abs = window.end;
-    let line_text = &window_text[trim_offset..];
-
-    // Syntax highlights for the visible (trimmed) portion of the line, with
-    // ranges relative to the start of the rendered text.
-    let syntax_theme = cx.theme().syntax();
-    let mut syntax_highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
-    let mut current_offset = 0;
-    for chunk in snapshot.chunks(
-        visible_start_abs..visible_end_abs,
-        LanguageAwareStyling {
-            tree_sitter: true,
-            diagnostics: false,
-        },
-    ) {
-        let chunk_len = chunk.text.len();
-        if let Some(style) = chunk
-            .syntax_highlight_id
-            .and_then(|id| syntax_theme.get(id).copied())
-        {
-            syntax_highlights.push((current_offset..current_offset + chunk_len, style));
-        }
-        current_offset += chunk_len;
-    }
-
-    // The search match range, clamped to the visible area and made relative to
-    // the start of the rendered text.
-    let match_start = search_match
-        .range
-        .start
-        .clamp(visible_start_abs, visible_end_abs);
-    let match_end = search_match
-        .range
-        .end
-        .clamp(visible_start_abs, visible_end_abs);
-    let match_highlight = (
-        match_start - visible_start_abs..match_end - visible_start_abs,
-        search_match_style,
-    );
-
-    let highlights = gpui::combine_highlights(syntax_highlights, [match_highlight]);
-
-    StyledText::new(line_text.to_string()).with_default_highlights(&text_style, highlights)
-}
-
 impl Delegate {
     pub(crate) fn build_search_query(
         &mut self,
@@ -1462,7 +1340,7 @@ impl Delegate {
         // disambiguated. For single worktree projects we use worktree relative
         // paths for convenience.
         let match_full_paths = self.project(cx).read(cx).visible_worktrees(cx).count() > 1;
-        let open_buffers = None;
+        let open_buffers = self.search_buffers.clone();
 
         self.search_options
             .build_query(
@@ -1516,7 +1394,7 @@ impl Delegate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{AppContext, TestAppContext, VisualTestContext};
+    use gpui::{TestAppContext, VisualTestContext};
     use project::search::{SearchQuery, SearchResult};
     use project::{FakeFs, Project};
     use serde_json::json;
@@ -1614,29 +1492,6 @@ mod tests {
                 .windows(2)
                 .all(|pair| pair[0].match_start_byte_column < pair[1].match_start_byte_column)
         );
-    }
-
-    #[gpui::test]
-    fn test_matched_line_window_is_bounded(cx: &mut gpui::TestAppContext) {
-        let long_line = "abcdefghij".repeat(1_000_000);
-        let buffer = cx.new(|cx| language::Buffer::local(long_line, cx));
-        buffer.read_with(cx, |buffer, _| {
-            let snapshot = buffer.snapshot();
-            let match_range = 5_000_000..5_000_003;
-            let column = match_range.start as u32; // single line, so column equals the offset
-            let window = matched_line_window(&snapshot, &match_range, column);
-
-            assert!(window.start <= match_range.start && window.end >= match_range.end);
-            assert!(window.len() <= 2 * MAX_MATCH_CONTEXT_BYTES + match_range.len());
-        });
-
-        let buffer = cx.new(|cx| language::Buffer::local("    let foo = bar;", cx));
-        buffer.read_with(cx, |buffer, _| {
-            let snapshot = buffer.snapshot();
-            let match_range = 8..11; // "foo"
-            let window = matched_line_window(&snapshot, &match_range, match_range.start as u32);
-            assert_eq!(window, 0..snapshot.len());
-        });
     }
 
     #[gpui::test]

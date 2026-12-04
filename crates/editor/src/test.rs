@@ -26,6 +26,20 @@ fn init_logger() {
     zlog::init_test();
 }
 
+/// Draw one frame and return the painted and logical top rows.
+pub fn scroll_frame(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> (f64, f64) {
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    editor.update(cx, |editor, cx| {
+        (
+            editor.last_position_map.as_ref().unwrap().scroll_position.y,
+            editor.scroll_position(cx).y,
+        )
+    })
+}
+
 pub fn test_font() -> Font {
     static TEST_FONT: LazyLock<Font> = LazyLock::new(|| {
         #[cfg(not(target_os = "windows"))]

@@ -50,6 +50,11 @@ done
 
 shift $((OPTIND-1))
 
+if ! xcrun --sdk macosx metal --version >/dev/null 2>&1; then
+    zed_features+=" --features gpui_platform/runtime_shaders"
+    remote_server_features+=" --features gpui_platform/runtime_shaders"
+fi
+
 if [[ -z "${SDKROOT+x}" ]]; then
     SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
 fi
@@ -123,10 +128,13 @@ sed \
     -i.backup \
     "s/package.metadata.bundle-${channel}/package.metadata.bundle/" \
     Cargo.toml
+trap 'mv Cargo.toml.backup Cargo.toml' EXIT
 
-app_path=$(cargo bundle ${build_flag} --target $target_triple --select-workspace-root | xargs)
+# cargo-bundle's terminal library fails on the colorless TERM used by some build runners.
+app_path=$(env -u TERM cargo bundle ${build_flag} --target $target_triple --select-workspace-root | xargs)
 
 mv Cargo.toml.backup Cargo.toml
+trap - EXIT
 popd
 echo "Bundled ${app_path}"
 
@@ -233,10 +241,8 @@ function sign_app_binaries() {
     echo "Downloading git binary"
     download_git "${target_triple}" "${app_path}/Contents/MacOS/git"
 
-    # Note: The app identifier for our development builds is the same as the app identifier for nightly.
-    cp crates/zed/contents/$channel/embedded.provisionprofile "${app_path}/Contents/"
-
     if [[ $can_code_sign = true ]]; then
+        cp crates/zed/contents/$channel/embedded.provisionprofile "${app_path}/Contents/"
         echo "Code signing binaries"
         # sequence of codesign commands modeled after this example: https://developer.apple.com/forums/thread/701514
         /usr/bin/codesign --deep --force --timestamp --options runtime --sign "$IDENTITY" "${app_path}/Contents/MacOS/cli" -v

@@ -215,6 +215,20 @@ impl BufferDiagnosticsEditor {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
+        if editor::EditorSettings::get_global(cx).lsp_results_location
+            == editor::OpenResultsIn::Picker
+            && let Some(editor) = workspace.active_item_as::<Editor>(cx)
+        {
+            lsp_locations::LspLocationsPicker::open(
+                lsp_locations::LspPickerKind::FileDiagnostics,
+                editor,
+                workspace,
+                window,
+                cx,
+            );
+            return;
+        }
+
         // Determine the currently opened path by finding the active editor and
         // finding the project path for the buffer.
         // If there's no active editor with a project path, avoiding deploying

@@ -1306,7 +1306,7 @@
       "alt-enter": ["picker::ConfirmInput", { "secondary": false }],
       "cmd-alt-enter": ["picker::ConfirmInput", { "secondary": true }],
       // Picker bindings (TogglePreview, SetPreviewRight/Below/Hidden,
-      // ToggleActionsMenu) live in keymaps/specific-overrides-macos.json, which
+      // ToggleActionsMenu, OpenInNewTab) live in keymaps/specific-overrides-macos.json, which
       // is loaded after the base keymap so they win over conflicting base-keymap
       // Editor bindings.
     },

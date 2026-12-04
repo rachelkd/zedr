@@ -21,6 +21,7 @@ use workspace::{DismissDecision, ItemHandle, ModalView, Workspace, WorkspaceDb, 
 
 mod delegate;
 mod render;
+mod sources;
 use delegate::{Delegate, matches_to_multibuffer};
 use util::ResultExt as _;
 
@@ -29,7 +30,26 @@ use crate::{
     text_finder::delegate::PopulateProjectSearch,
 };
 
-actions!(text_finder, [ToProjectSearch, Fold, Unfold, ToggleFoldAll]);
+actions!(
+    text_finder,
+    [
+        ToProjectSearch,
+        Fold,
+        Unfold,
+        ToggleFoldAll,
+        BufferLines,
+        GrepOpenBuffers,
+        GrepWord,
+        GrepWorktree,
+        GrepWordInWorktree,
+        Todos,
+        Fixmes,
+        JumpList,
+        UndoHistory,
+        ResultLocations,
+        FileResultLocations
+    ]
+);
 
 pub struct TextFinder {
     picker: Entity<Picker<Delegate>>,
@@ -128,6 +148,39 @@ impl TextFinder {
         _window: Option<&mut Window>,
         _: &mut Context<Workspace>,
     ) {
+        workspace
+            .register_action(|w, _: &UndoHistory, window, cx| sources::undo_history(w, window, cx));
+        workspace.register_action(|w, _: &ResultLocations, window, cx| {
+            sources::result_locations(w, false, window, cx)
+        });
+        workspace.register_action(|w, _: &FileResultLocations, window, cx| {
+            sources::result_locations(w, true, window, cx)
+        });
+        workspace.register_action(|workspace, _: &BufferLines, window, cx| {
+            sources::buffer_lines(workspace, window, cx)
+        });
+        workspace.register_action(|workspace, _: &JumpList, window, cx| {
+            sources::jumps(workspace, window, cx)
+        });
+        workspace.register_action(|workspace, _: &GrepOpenBuffers, window, cx| {
+            let buffers = workspace
+                .items_of_type::<Editor>(cx)
+                .filter_map(|e| e.read(cx).buffer().read(cx).as_singleton())
+                .collect();
+            let seed = Self::seed_query(workspace, window, cx);
+            Self::open_scoped(seed, Some(buffers), None, window, cx).detach();
+        });
+        workspace.register_action(|workspace, _: &GrepWord, window, cx| {
+            Self::grep(workspace, true, false, window, cx)
+        });
+        workspace.register_action(|workspace, _: &GrepWorktree, window, cx| {
+            Self::grep(workspace, false, true, window, cx)
+        });
+        workspace.register_action(|workspace, _: &GrepWordInWorktree, window, cx| {
+            Self::grep(workspace, true, true, window, cx)
+        });
+        workspace.register_action(|_, _: &Todos, window, cx| Self::find_todos(false, window, cx));
+        workspace.register_action(|_, _: &Fixmes, window, cx| Self::find_todos(true, window, cx));
         pub use zed_actions::text_finder::Toggle;
         workspace.register_action(|workspace, _: &Toggle, window, cx| {
             let Some(text_picker) = workspace.active_modal::<Self>(cx) else {
@@ -390,8 +443,65 @@ impl TextFinder {
         None
     }
 
+    fn grep(
+        workspace: &mut Workspace,
+        word: bool,
+        current_root: bool,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let seed = if word {
+            let query = workspace
+                .active_item(cx)
+                .and_then(|item| item.to_searchable_item_handle(cx))
+                .map(|item| item.query_suggestion(Some(SeedQuerySetting::Always), window, cx))
+                .unwrap_or_default();
+            Some(SearchSeed {
+                query: QuerySeed::Text(query),
+                options: None,
+            })
+        } else {
+            Self::seed_query(workspace, window, cx)
+        };
+        let project = workspace.project().read(cx);
+        let root = (current_root && project.visible_worktrees(cx).count() > 1)
+            .then(|| {
+                let (worktree, _) =
+                    project.find_worktree(&project.active_project_directory(cx)?, cx)?;
+                Some(format!(
+                    "{}/**",
+                    globset::escape(worktree.read(cx).root_name().as_unix_str())
+                ))
+            })
+            .flatten();
+        Self::open_scoped(seed, None, root, window, cx).detach();
+    }
+
+    fn find_todos(fixes_only: bool, window: &mut Window, cx: &mut Context<Workspace>) {
+        let pattern = if fixes_only {
+            r"\b(TODO|FIX|FIXME):"
+        } else {
+            r"\b(TODO|FIX|FIXME|BUG|FIXIT|ISSUE|HACK|WARN|WARNING|XXX|PERF|OPTIM|PERFORMANCE|OPTIMIZE|NOTE|INFO|TEST|TESTING|PASSED|FAILED):"
+        };
+        let seed = Some(SearchSeed {
+            query: QuerySeed::Query(pattern.into()),
+            options: Some(SearchOptions::REGEX | SearchOptions::CASE_SENSITIVE),
+        });
+        Self::open(seed, window, cx).detach();
+    }
+
     pub(crate) fn open(
         seed_query: Option<SearchSeed>,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Task<()> {
+        Self::open_scoped(seed_query, None, None, window, cx)
+    }
+
+    fn open_scoped(
+        seed_query: Option<SearchSeed>,
+        buffers: Option<Vec<Entity<Buffer>>>,
+        root: Option<String>,
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> Task<()> {
@@ -402,9 +512,15 @@ impl TextFinder {
                 return;
             };
 
-            let delegate = delegate_task.await;
+            let mut delegate = delegate_task.await;
+            delegate.search_buffers = buffers;
             workspace
                 .update_in(cx, |workspace, window, cx| {
+                    if let Some(root) = root {
+                        delegate
+                            .project_search_view
+                            .update(cx, |search, cx| search.set_included_files(root, window, cx));
+                    }
                     let workspace_id = workspace.database_id();
                     workspace.toggle_modal(window, cx, |window, cx| {
                         Self::new(delegate, seed_query, workspace_id, window, cx)
@@ -556,6 +672,128 @@ mod tests {
             editor::init(cx);
             crate::init(cx);
         });
+    }
+
+    #[gpui::test]
+    async fn test_source_picker_actions_preserve_origin_and_promote_results(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            path!("/dir"),
+            json!({"one.rs":"origin\n// TODO: one\n// other", "two.rs":"// TODO: two"}),
+        )
+        .await;
+        let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+        let worktree = project.read_with(cx, |p, cx| p.worktrees(cx).next().unwrap().read(cx).id());
+        let (multi, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi.read_with(cx, |multi, _| multi.workspace().clone());
+        let origin = workspace
+            .update_in(cx, |w, window, cx| {
+                w.open_path(
+                    (worktree, util::rel_path::rel_path("one.rs")),
+                    None,
+                    true,
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .unwrap()
+            .downcast::<Editor>()
+            .unwrap();
+        let state = |cx: &mut VisualTestContext| {
+            origin.update(cx, |e, cx| {
+                (e.selections.newest_anchor().head(), e.scroll_position(cx))
+            })
+        };
+        let before = state(cx);
+        cx.dispatch_action(BufferLines);
+        cx.simulate_input("other");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("navigation-new-tab").is_some());
+        cx.dispatch_action(picker::ScrollPreviewDown);
+        cx.dispatch_action(menu::Cancel);
+        assert_eq!(state(cx), before);
+        cx.dispatch_action(BufferLines);
+        cx.simulate_input("other");
+        cx.run_until_parked();
+        cx.dispatch_action(picker::OpenInNewTab);
+        cx.run_until_parked();
+        let selected = workspace.read_with(cx, |w, cx| w.active_item_as::<Editor>(cx).unwrap());
+        assert_ne!(selected, origin);
+        selected.update_in(cx, |editor, window, cx| {
+            let snapshot = editor.snapshot(window, cx);
+            assert_eq!(
+                editor
+                    .selections
+                    .newest::<language::Point>(&snapshot)
+                    .head()
+                    .row,
+                2
+            );
+        });
+        assert_eq!(state(cx), before);
+        for action in [
+            Box::new(JumpList) as Box<dyn gpui::Action>,
+            Box::new(UndoHistory),
+            Box::new(ResultLocations),
+            Box::new(FileResultLocations),
+        ] {
+            cx.update(|window, cx| window.dispatch_action(action, cx));
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("navigation-new-tab").is_some());
+            cx.dispatch_action(menu::Cancel);
+        }
+
+        let buffer = origin.read_with(cx, |editor, cx| editor.active_buffer(cx).unwrap());
+        buffer.update(cx, |buffer, cx| {
+            buffer.edit([(0..6, "edited")], None, cx);
+        });
+        cx.dispatch_action(UndoHistory);
+        cx.run_until_parked();
+        cx.dispatch_action(picker::OpenInNewTab);
+        cx.run_until_parked();
+        workspace.read_with(cx, |w, cx| {
+            let patch = w.active_item_as::<Editor>(cx).unwrap();
+            assert!(patch.read(cx).read_only(cx));
+            let patch = patch.read(cx).text(cx);
+            assert!(
+                patch.contains("-origin") && patch.contains("+edited"),
+                "{patch}"
+            );
+            assert!(buffer.read(cx).text().starts_with("edited"));
+        });
+
+        let before = state(cx);
+        cx.dispatch_action(Todos);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
+        cx.run_until_parked();
+        let finder = workspace.read_with(cx, |w, cx| w.active_modal::<TextFinder>(cx).unwrap());
+        finder.read_with(cx, |finder, cx| {
+            assert_eq!(finder.picker.read(cx).delegate.matches.len(), 2)
+        });
+        let button = cx.debug_bounds("navigation-new-tab").unwrap().center();
+        cx.simulate_click(button, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let search = workspace.read_with(cx, |w, cx| {
+            w.active_item_as::<ProjectSearchView>(cx).unwrap()
+        });
+        search.read_with(cx, |view, cx| {
+            assert_eq!(
+                view.results_editor()
+                    .read(cx)
+                    .buffer()
+                    .read(cx)
+                    .all_buffers_iter()
+                    .count(),
+                2
+            )
+        });
+        assert_eq!(state(cx), before);
     }
 
     /// Dismissal can be initiated from inside a workspace update: workspace-level

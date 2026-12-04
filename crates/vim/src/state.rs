@@ -1466,6 +1466,7 @@ impl MarksMatchInfo {
 }
 
 struct MarksMatch {
+    preview: Option<picker::PreviewUpdate>,
     name: String,
     position: Point,
     info: MarksMatchInfo,
@@ -1479,6 +1480,12 @@ pub struct MarksViewDelegate {
 }
 
 impl PickerDelegate for MarksViewDelegate {
+    const SOURCE_NAVIGATION: bool = true;
+
+    fn try_get_preview_data_for_match(&self, _cx: &App) -> Option<picker::PreviewUpdate> {
+        self.matches.get(self.selected_index)?.preview.clone()
+    }
+
     type ListItem = Div;
 
     fn name() -> &'static str {
@@ -1499,12 +1506,12 @@ impl PickerDelegate for MarksViewDelegate {
     }
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
-        Arc::default()
+        "Find a mark…".into()
     }
 
     fn update_matches(
         &mut self,
-        _: String,
+        query: String,
         _: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> gpui::Task<()> {
@@ -1556,6 +1563,19 @@ impl PickerDelegate for MarksViewDelegate {
                             },
                         );
                         matches.push(MarksMatch {
+                            preview: editor
+                                .buffer()
+                                .read(cx)
+                                .text_anchor_for_position(*anchor, cx)
+                                .map(|(buffer, anchor)| {
+                                    picker::PreviewUpdate::from_location(
+                                        &language::Location {
+                                            buffer,
+                                            range: anchor..anchor,
+                                        },
+                                        cx,
+                                    )
+                                }),
                             name: name.clone(),
                             position,
                             info: MarksMatchInfo::from_chunks(chunks, cx),
@@ -1563,8 +1583,8 @@ impl PickerDelegate for MarksViewDelegate {
                     }
                 }
 
-                if let Some(buffer) = editor.buffer().read(cx).as_singleton() {
-                    let buffer = buffer.read(cx);
+                if let Some(entity) = editor.buffer().read(cx).as_singleton() {
+                    let buffer = entity.read(cx);
                     if let Some(map) = marks_state.buffer_marks.get(&buffer.remote_id()) {
                         for (name, anchors) in map {
                             if has_seen.contains(name) {
@@ -1586,6 +1606,13 @@ impl PickerDelegate for MarksViewDelegate {
                             );
 
                             matches.push(MarksMatch {
+                                preview: Some(picker::PreviewUpdate::from_location(
+                                    &language::Location {
+                                        buffer: entity.clone(),
+                                        range: *anchor..*anchor,
+                                    },
+                                    cx,
+                                )),
                                 name: name.clone(),
                                 position,
                                 info: MarksMatchInfo::from_chunks(chunks, cx),
@@ -1608,7 +1635,7 @@ impl PickerDelegate for MarksViewDelegate {
                                 .and_then(|map| map.get(name))
                                 .and_then(|anchors| anchors.first())
                             {
-                                let Some((info, snapshot)) = workspace
+                                let Some((info, snapshot, preview)) = workspace
                                     .items(cx)
                                     .filter_map(|item| item.act_as::<Editor>(cx))
                                     .map(|entity| entity.read(cx).buffer())
@@ -1619,12 +1646,25 @@ impl PickerDelegate for MarksViewDelegate {
                                                 buffer.read(cx).title(cx).to_string(),
                                             ),
                                             buffer.read(cx).snapshot(cx),
+                                            buffer
+                                                .read(cx)
+                                                .text_anchor_for_position(anchor, cx)
+                                                .map(|(buffer, a)| {
+                                                    picker::PreviewUpdate::from_location(
+                                                        &language::Location {
+                                                            buffer,
+                                                            range: a..a,
+                                                        },
+                                                        cx,
+                                                    )
+                                                }),
                                         )
                                     })
                                 else {
                                     continue;
                                 };
                                 matches.push(MarksMatch {
+                                    preview,
                                     name: name.clone(),
                                     position: anchor.to_point(&snapshot),
                                     info,
@@ -1640,6 +1680,10 @@ impl PickerDelegate for MarksViewDelegate {
                             {
                                 let info = MarksMatchInfo::Path(path.clone());
                                 matches.push(MarksMatch {
+                                    preview: Some(picker::PreviewUpdate::from_path_at(
+                                        path.to_path_buf(),
+                                        position,
+                                    )),
                                     name: name.clone(),
                                     position,
                                     info,
@@ -1650,6 +1694,19 @@ impl PickerDelegate for MarksViewDelegate {
                 }
             });
             let _ = picker.update(cx, |picker, cx| {
+                if !query.is_empty() {
+                    let query = query.to_lowercase();
+                    matches.retain(|mark| {
+                        let text = match &mark.info {
+                            MarksMatchInfo::Path(path) => path.to_string_lossy(),
+                            MarksMatchInfo::Title(title) => title.as_str().into(),
+                            MarksMatchInfo::Content { line, .. } => line.as_str().into(),
+                        };
+                        mark.name.to_lowercase().contains(&query)
+                            || text.to_lowercase().contains(&query)
+                    });
+                }
+                picker.delegate.selected_index = 0;
                 matches.sort_by_key(|a| {
                     (
                         a.name.chars().next().map(|c| c.is_ascii_uppercase()),
@@ -1782,16 +1839,19 @@ impl MarksView {
 
     pub fn toggle(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
         let handle = cx.weak_entity();
+        let project = workspace.project().clone();
         workspace.toggle_modal(window, cx, move |window, cx| {
-            MarksView::new(handle, window, cx)
+            MarksView::new(handle, project, window, cx)
         });
     }
 
     fn new(
         workspace: WeakEntity<Workspace>,
+        project: Entity<Project>,
         window: &mut Window,
         cx: &mut Context<Picker<MarksViewDelegate>>,
     ) -> Picker<MarksViewDelegate> {
+        let preview = picker_preview::editor_preview(project, window, cx);
         let matches = Vec::default();
         let delegate = MarksViewDelegate {
             selected_index: 0,
@@ -1799,7 +1859,7 @@ impl MarksView {
             matches,
             workspace,
         };
-        Picker::nonsearchable_uniform_list(delegate, window, cx).initial_width(rems(36.))
+        Picker::uniform_list_with_preview(delegate, preview, window, cx)
     }
 }
 

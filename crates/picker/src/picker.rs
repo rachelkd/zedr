@@ -68,6 +68,12 @@ actions!(
         ConfirmCompletion,
         /// Toggles the preview between hidden and visible.
         TogglePreview,
+        /// Scrolls the preview up without moving the selected result.
+        ScrollPreviewUp,
+        /// Scrolls the preview down without moving the selected result.
+        ScrollPreviewDown,
+        /// Opens the current source preview or result list in a regular tab.
+        OpenInNewTab,
         /// Shows the preview to the right of the results.
         SetPreviewRight,
         /// Shows the preview below the results.
@@ -162,6 +168,21 @@ pub enum PickerEditorPosition {
 }
 
 pub trait PickerDelegate: Sized + 'static {
+    /// Open with a source preview and a button to keep the results in a tab.
+    const SOURCE_NAVIGATION: bool = false;
+
+    fn open_in_new_tab(
+        &mut self,
+        preview: &Preview,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) {
+        if preview.open_in_new_tab(window, cx) {
+            self.dismissed(window, cx);
+            cx.emit(DismissEvent);
+        }
+    }
+
     type ListItem: IntoElement;
 
     /// Name of the picker, this is the key for serialization. We could use the
@@ -413,6 +434,15 @@ pub trait PickerDelegate: Sized + 'static {
         None
     }
 
+    /// Additional buttons in the standard picker footer.
+    fn render_footer_controls(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) -> Option<AnyElement> {
+        None
+    }
+
     /// Make this non-empty to have an `Actions` menu show up in the footer
     fn actions_menu(
         &self,
@@ -596,7 +626,12 @@ impl<D: PickerDelegate> Picker<D> {
             preview.layout = persistence::load_last_preview_layout(D::name(), cx)
                 .log_err()
                 .flatten()
-                .unwrap_or_default();
+                .filter(|layout| !D::SOURCE_NAVIGATION || *layout != preview::Layout::Hidden)
+                .unwrap_or(if D::SOURCE_NAVIGATION {
+                    preview::Layout::Right
+                } else {
+                    preview::Layout::Hidden
+                });
         };
         let has_preview = preview.is_some();
         let persisted_shape =
@@ -970,6 +1005,22 @@ impl<D: PickerDelegate> Picker<D> {
         }
     }
 
+    fn can_open_in_tab(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        D::SOURCE_NAVIGATION
+            && self.delegate.match_count() > 0
+            && self
+                .delegate
+                .can_select(self.delegate.selected_index(), window, cx)
+    }
+
+    fn open_in_new_tab(&mut self, _: &OpenInNewTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_open_in_tab(window, cx)
+            && let Some(preview) = &self.preview
+        {
+            self.delegate.open_in_new_tab(preview, window, cx);
+        }
+    }
+
     pub fn cycle_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let count = self.delegate.match_count();
         let index = self.delegate.selected_index();
@@ -1302,7 +1353,7 @@ impl<D: PickerDelegate> Picker<D> {
 
     fn update_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(preview) = &mut self.preview
-            && preview.layout != preview::Layout::Hidden
+            && (D::SOURCE_NAVIGATION || preview.layout != preview::Layout::Hidden)
             && let Some(update) = self.delegate.try_get_preview_data_for_match(cx)
         {
             preview.update(update, window, cx);
@@ -1619,7 +1670,7 @@ impl<D: PickerDelegate> Picker<D> {
         };
         let was_hidden = preview.layout == preview::Layout::Hidden;
         preview.layout = layout;
-        if was_hidden {
+        if was_hidden && !D::SOURCE_NAVIGATION {
             self.update_preview(window, cx);
         }
         // Restore the size the user last left this layout at, or fall back to the

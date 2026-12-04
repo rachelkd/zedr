@@ -1254,7 +1254,7 @@
       "tab": "picker::ConfirmCompletion",
       "alt-enter": ["picker::ConfirmInput", { "secondary": false }],
       // Picker bindings (TogglePreview, SetPreviewRight/Below/Hidden,
-      // ToggleActionsMenu) live in keymaps/specific-overrides.json, which is
+      // ToggleActionsMenu, OpenInNewTab) live in keymaps/specific-overrides.json, which is
       // loaded after the base keymap so they win over conflicting base-keymap
       // Editor bindings.
     },

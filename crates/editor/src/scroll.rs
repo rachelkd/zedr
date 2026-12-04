@@ -45,6 +45,24 @@ impl ScrollAnchor {
         }
     }
 
+    pub(super) fn for_position(
+        position: gpui::Point<ScrollOffset>,
+        map: &DisplaySnapshot,
+    ) -> (Self, u32) {
+        let top = map
+            .clip_point(
+                DisplayPoint::new(DisplayRow(position.y as u32), position.x as u32),
+                Bias::Left,
+            )
+            .to_point(map);
+        let anchor = map.buffer_snapshot().anchor_before(top);
+        let offset = point(
+            position.x.max(0.),
+            position.y - anchor.to_display_point(map).row().as_f64(),
+        );
+        (Self { anchor, offset }, top.row)
+    }
+
     pub fn scroll_position(&self, snapshot: &DisplaySnapshot) -> gpui::Point<ScrollOffset> {
         self.offset.apply_along(Axis::Vertical, |offset| {
             if self.anchor == Anchor::Min {
@@ -136,6 +154,14 @@ impl ActiveScrollbarState {
     }
 }
 
+#[derive(Default)]
+pub(super) enum NavigationScroll {
+    #[default]
+    None,
+    InEditor,
+    FromTab(ScrollAnchor),
+}
+
 pub struct ScrollManager {
     pub(crate) vertical_scroll_margin: ScrollOffset,
     anchor: Entity<SharedScrollAnchor>,
@@ -146,6 +172,7 @@ pub struct ScrollManager {
     /// Each side separately clamps the x component using its own scroll_max_x when reading from the SharedScrollAnchor.
     scroll_max_x: Option<f64>,
     ongoing: OngoingScroll,
+    pub(super) navigation_scroll: NavigationScroll,
     /// The second element indicates whether the autoscroll request is local
     /// (true) or remote (false). Local requests are initiated by user actions,
     /// while remote requests come from external sources.
@@ -177,6 +204,7 @@ impl ScrollManager {
             anchor,
             scroll_max_x: None,
             ongoing: OngoingScroll::default(),
+            navigation_scroll: NavigationScroll::None,
             autoscroll_request: None,
             show_scrollbars: true,
             hide_scrollbar_task: None,
@@ -335,25 +363,12 @@ impl ScrollManager {
                 }
             }
         };
-        let scroll_top_row = DisplayRow(scroll_top as u32);
-        let scroll_top_buffer_point = map
-            .clip_point(
-                DisplayPoint::new(scroll_top_row, scroll_position.x as u32),
-                Bias::Left,
-            )
-            .to_point(map);
-        let top_anchor = map.buffer_snapshot().anchor_before(scroll_top_buffer_point);
-
+        let (anchor, top_row) =
+            ScrollAnchor::for_position(point(scroll_position.x, scroll_top), map);
         self.set_anchor(
-            ScrollAnchor {
-                anchor: top_anchor,
-                offset: point(
-                    scroll_position.x.max(0.),
-                    scroll_top - top_anchor.to_display_point(map).row().as_f64(),
-                ),
-            },
+            anchor,
             map,
-            scroll_top_buffer_point.row,
+            top_row,
             local,
             autoscroll,
             workspace_id,
@@ -385,6 +400,7 @@ impl ScrollManager {
 
         self.scroll_max_x.take();
         self.autoscroll_request.take();
+        self.navigation_scroll = NavigationScroll::None;
 
         let current = self.anchor.read(cx);
         if current.scroll_anchor == adjusted_anchor {
@@ -659,6 +675,18 @@ impl Editor {
         self.set_scroll_position_internal(position, true, false, window, cx)
     }
 
+    /// Moves the viewport to a navigation target using the editor's jump animation.
+    pub fn navigate_to_scroll_position(
+        &mut self,
+        position: gpui::Point<ScrollOffset>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.set_scroll_position(position, window, cx).0 {
+            self.scroll_manager.navigation_scroll = NavigationScroll::InEditor;
+        }
+    }
+
     /// Scrolls so that `row` is at the top of the editor view.
     pub fn set_scroll_top_row(
         &mut self,
@@ -679,6 +707,7 @@ impl Editor {
             window,
             cx,
         );
+        self.scroll_manager.navigation_scroll = NavigationScroll::InEditor;
     }
 
     pub(crate) fn set_scroll_position_internal(
@@ -846,7 +875,11 @@ impl Editor {
                 amount.columns(visible_column_count),
                 amount.lines(visible_line_count),
             );
-        self.set_scroll_position(new_position, window, cx);
+        if self.set_scroll_position(new_position, window, cx).0
+            && new_position.y != current_position.y
+        {
+            self.scroll_manager.navigation_scroll = NavigationScroll::InEditor;
+        }
     }
 
     pub fn scroll_screen_with_cursor_margin(

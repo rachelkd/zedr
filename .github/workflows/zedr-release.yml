@@ -1,0 +1,146 @@
+name: Release Zedr
+on:
+  schedule:
+    - cron: '17 8 * * *'
+  workflow_dispatch:
+  push:
+    branches: [zedr]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zedr-stable
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository == 'rachelkd/zedr' && github.ref == 'refs/heads/zedr'
+    runs-on: ubuntu-latest
+    outputs:
+      upstream: ${{ steps.check.outputs.upstream }}
+      commit: ${{ steps.check.outputs.commit }}
+      base: ${{ steps.check.outputs.base }}
+      needed: ${{ steps.check.outputs.needed }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_QUERY: >-
+            query($owner:String!, $repo:String!, $tag:String!)
+              { repository(owner:$owner, name:$repo) { release(tagName:$tag) { isDraft } } }
+        run: |
+          set -euo pipefail
+          upstream=$(gh api repos/zed-industries/zed/releases/latest --jq .tag_name)
+          [[ $upstream =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          commit=$(gh api "repos/zed-industries/zed/commits/$upstream" --jq .sha)
+          base=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/zedr" --jq .object.sha)
+          tag="$upstream-zedr.${base:0:12}"
+          needed=$(gh api graphql -F owner="$GITHUB_REPOSITORY_OWNER" -F repo="${GITHUB_REPOSITORY#*/}" -F tag="$tag" \
+            -f query="$RELEASE_QUERY" \
+            --jq '.data.repository.release | . == null or .isDraft')
+          printf 'upstream=%s\ncommit=%s\nbase=%s\nneeded=%s\n' "$upstream" "$commit" "$base" "$needed" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    if: needs.check.outputs.needed == 'true'
+    runs-on: macos-26
+    outputs:
+      candidate: ${{ steps.merge.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.base }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Merge the stable release into the fork
+        id: merge
+        env:
+          UPSTREAM: ${{ needs.check.outputs.upstream }}
+          COMMIT: ${{ needs.check.outputs.commit }}
+        run: |
+          set -euo pipefail
+          upstream_url=https://github.com/zed-industries/zed.git
+          git fetch --no-tags "$upstream_url" "refs/tags/$UPSTREAM"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$COMMIT"
+          if git merge-base --is-ancestor "$COMMIT" HEAD; then
+            git switch -c release-candidate
+          else
+            # Zed cuts stable versions on separate branches and cherry-picks fixes between them.
+            previous=$(awk -F'"' '/^version = "/ { print "v"$2; exit }' crates/zed/Cargo.toml)
+            git fetch --no-tags "$upstream_url" "refs/tags/$previous"
+            base=$(git rev-parse 'FETCH_HEAD^{commit}')
+            git merge-base --is-ancestor "$base" HEAD
+            git merge-tree --write-tree --merge-base="$base" HEAD "$COMMIT" > "$RUNNER_TEMP/merge-tree" || { cat "$RUNNER_TEMP/merge-tree"; exit 1; }
+            tree=$(head -1 "$RUNNER_TEMP/merge-tree")
+            candidate=$(git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit-tree "$tree" -p HEAD -p "$COMMIT" -m "Merge upstream Zed $UPSTREAM")
+            git switch -c release-candidate "$candidate"
+          fi
+          echo "candidate=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Make room for the Rust build on the hosted Mac
+        run: |
+          active=$(cd "$(xcode-select -p)/../.." && pwd -P)
+          for xcode in /Applications/Xcode_*.app; do
+            if [[ $(df -k . | awk 'END {print $4}') -ge 26214400 ]]; then break; fi
+            if [[ -d "$xcode" && ! -L "$xcode" && ! "$xcode" -ef "$active" ]]; then
+              sudo rm -rf -- "$xcode"
+            fi
+          done
+      - run: script/build-macos
+      - name: Collect the tested commit, app and source
+        env:
+          BASE: ${{ needs.check.outputs.base }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          mv .build/Zedr-arm64.dmg dist/
+          git archive --format=tar.gz --prefix=zedr/ --output=dist/zedr-source.tar.gz HEAD
+          if [[ $(git rev-parse HEAD) != "$BASE" ]]; then
+            git bundle create dist/integration.bundle refs/heads/release-candidate "^$BASE"
+          fi
+          cd dist
+          shasum -a 256 Zedr-arm64.dmg zedr-source.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zedr
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.base }}
+          fetch-depth: 0
+          token: ${{ secrets.ZEDR_RELEASE_TOKEN || github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: zedr
+          path: dist
+      - name: Publish the tested commit and build
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ needs.check.outputs.base }}
+          CANDIDATE: ${{ needs.build.outputs.candidate }}
+          UPSTREAM: ${{ needs.check.outputs.upstream }}
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS
+          if [[ "$BASE" != "$CANDIDATE" ]]; then
+            git fetch ./integration.bundle refs/heads/release-candidate
+            test "$(git rev-parse FETCH_HEAD)" = "$CANDIDATE"
+          fi
+          git merge-base --is-ancestor "$BASE" "$CANDIDATE"
+          tag="$UPSTREAM-zedr.${CANDIDATE:0:12}"
+          git push --atomic origin "$CANDIDATE:refs/heads/zedr" "$CANDIDATE:refs/tags/$tag"
+          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Zedr $UPSTREAM" --notes "Apple Silicon build of Zedr based on upstream $UPSTREAM."
+          fi
+          gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber Zedr-arm64.dmg zedr-source.tar.gz SHA256SUMS
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest

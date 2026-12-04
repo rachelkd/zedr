@@ -1219,6 +1219,39 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.insert_item(
+            item,
+            activate_pane,
+            focus_item,
+            activate,
+            destination_index,
+            true,
+            window,
+            cx,
+        );
+    }
+
+    /// Opens an independent view even when this pane already shows the same file.
+    pub fn add_item_as_new_tab(
+        &mut self,
+        item: Box<dyn ItemHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.insert_item(item, true, true, true, None, false, window, cx);
+    }
+
+    fn insert_item(
+        &mut self,
+        item: Box<dyn ItemHandle>,
+        activate_pane: bool,
+        focus_item: bool,
+        activate: bool,
+        destination_index: Option<usize>,
+        reuse_file: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let item_already_exists = self
             .items
             .iter()
@@ -1261,7 +1294,7 @@ impl Pane {
         };
 
         // Does the item already exist?
-        let project_entry_id = if item.buffer_kind(cx) == ItemBufferKind::Singleton {
+        let project_entry_id = if reuse_file && item.buffer_kind(cx) == ItemBufferKind::Singleton {
             item.project_entry_ids(cx).first().copied()
         } else {
             None
@@ -2871,6 +2904,7 @@ impl Pane {
                 deemphasized: !self.has_focus(window, cx),
                 max_title_len: None,
                 truncate_title_middle: false,
+                title_size: LabelSize::Default,
             },
             window,
             cx,
@@ -5093,6 +5127,7 @@ impl Render for DraggedTab {
                 deemphasized: false,
                 max_title_len: None,
                 truncate_title_middle: false,
+                title_size: LabelSize::Default,
             },
             window,
             cx,

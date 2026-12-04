@@ -1,5 +1,12 @@
 [
   {
+    "context": "(Picker && source_preview_visible) > Editor || (Picker && source_preview_visible)",
+    "bindings": {
+      "ctrl-b": "picker::ScrollPreviewUp",
+      "ctrl-f": "picker::ScrollPreviewDown"
+    }
+  },
+  {
     "context": "VimControl && !menu",
     "bindings": {
       "i": ["vim::PushObject", { "around": false }],
@@ -99,7 +106,9 @@
       "g h": "editor::Hover",
       "g B": "editor::BlameHover",
       "g d": "editor::GoToDefinition",
-      "g shift-d": "editor::GoToDeclaration",
+      "g a i": "call_hierarchy::ShowIncomingCalls",
+      "g a o": "call_hierarchy::ShowOutgoingCalls",
+      "g shift-d": ["editor::GoToDeclaration", { "open_results_in": "multi_buffer" }],
       "g y": "editor::GoToTypeDefinition",
       "g shift-i": "editor::GoToImplementation",
       "g x": "editor::OpenUrl",
@@ -232,6 +241,7 @@
   {
     "context": "vim_mode == normal",
     "bindings": {
+      "g r": "editor::FindAllReferences",
       "i": "vim::InsertBefore",
       "a": "vim::InsertAfter",
       "ctrl-[": "editor::Cancel",
@@ -1319,4 +1329,48 @@
       "shift-tab": "skill_creator::FocusPreviousField",
     },
   },
+  {
+    "context": "(vim_mode == normal || vim_mode == visual || vim_mode == helix_normal || vim_mode == helix_select) && !VimCount && !menu",
+    "bindings": {
+      "space space": "file_finder::Toggle",
+      "space ,": "tab_switcher::Toggle",
+      "space f b": "tab_switcher::Toggle",
+      "space f shift-b": "tab_switcher::ToggleAll",
+      "space f f": "file_finder::Toggle",
+      "space f shift-f": "file_finder::FindWorktreeFiles",
+      "space f c": "file_finder::FindConfigFiles",
+      "space f g": "git::FindTrackedFiles",
+      "space f r": "file_finder::FindRecentFiles",
+      "space f shift-r": "file_finder::FindRecentProjectFiles",
+      "space /": "text_finder::Toggle",
+      "space s b": "text_finder::BufferLines",
+      "space s shift-b": "text_finder::GrepOpenBuffers",
+      "space s g": "text_finder::Toggle",
+      "space s shift-g": "text_finder::GrepWorktree",
+      "space s w": "text_finder::GrepWord",
+      "space s shift-w": "text_finder::GrepWordInWorktree",
+      "space s t": "text_finder::Todos",
+      "space s shift-t": "text_finder::Fixmes",
+      "space s j": "text_finder::JumpList",
+      "space s k": "keymap_editor::FindBindings",
+      "space s p": "file_finder::FindExtensionManifests",
+      "space s m": "vim::ToggleMarksView",
+      "space s l": "text_finder::FileResultLocations",
+      "space s q": "text_finder::ResultLocations",
+      "space s u": "text_finder::UndoHistory",
+      "space s shift-r": "workspace::ReopenLastPicker",
+      "space s s": "outline::Toggle",
+      "space s shift-s": "project_symbols::Toggle",
+      "space s d": "diagnostics::Deploy",
+      "space s shift-d": "diagnostics::DeployCurrentFile",
+      "space g b": "git::FindLineCommits",
+      "space g d": "git::FindHunks",
+      "space g shift-d": "git::FindBranchChanges",
+      "space g s": "git::FindStatus",
+      "space g shift-s": "git::ViewStash",
+      "space g f": "git::FindFileCommits",
+      "space g l": "git::FindCommits",
+      "space g shift-l": "git::FindCommits"
+    }
+  }
 ]

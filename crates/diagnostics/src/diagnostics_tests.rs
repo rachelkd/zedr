@@ -36,6 +36,60 @@ fn init_logger() {
 }
 
 #[gpui::test]
+async fn test_project_and_file_diagnostic_actions_preview_without_opening_tabs(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let mut cx = EditorLspTestContext::new_rust(Default::default(), cx).await;
+    let source = "fn teˇst() {}";
+    cx.set_state(source);
+    let uri = cx.buffer_lsp_url.clone();
+    let range = cx.lsp_range("fn «test»() {}");
+    let store = cx.update_editor(|editor, _, cx| editor.project().unwrap().read(cx).lsp_store());
+    cx.update(|_, cx| {
+        store.update(cx, |store, cx| {
+            store
+                .update_diagnostics(
+                    LanguageServerId(0),
+                    lsp::PublishDiagnosticsParams {
+                        uri,
+                        version: None,
+                        diagnostics: vec![lsp::Diagnostic {
+                            range,
+                            severity: Some(lsp::DiagnosticSeverity::WARNING),
+                            message: lsp::DiagnosticMessage::from("Example warning"),
+                            ..Default::default()
+                        }],
+                    },
+                    None,
+                    DiagnosticSourceKind::Pushed,
+                    &[],
+                    cx,
+                )
+                .unwrap();
+        })
+    });
+    for file_only in [true, false] {
+        if file_only {
+            cx.dispatch_action(buffer_diagnostics::DeployCurrentFile);
+        } else {
+            cx.dispatch_action(Deploy);
+        }
+        cx.run_until_parked();
+        cx.update_workspace(|workspace, window, cx| {
+            assert!(
+                workspace
+                    .active_modal::<lsp_locations::LspLocationsPicker>(cx)
+                    .is_some()
+            );
+            assert_eq!(workspace.active_pane().read(cx).items_len(), 1);
+            workspace.hide_modal(window, cx);
+        });
+        cx.assert_editor_state(source);
+    }
+}
+
+#[gpui::test]
 async fn test_diagnostics(cx: &mut TestAppContext) {
     init_test(cx);
 

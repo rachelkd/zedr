@@ -5,7 +5,7 @@ use std::{
 };
 
 use editor::{
-    Editor, RowHighlightOptions, SelectionEffects,
+    Editor, SelectionEffects,
     scroll::{Autoscroll, ScrollOffset},
 };
 use fuzzy::{StringMatch, StringMatchCandidate};
@@ -232,6 +232,7 @@ impl CallHierarchyView {
                 _ => {}
             },
         );
+        let preview = picker_preview::editor_preview(project.clone(), window, cx);
         let delegate = CallHierarchyDelegate::new(
             cx.entity().downgrade(),
             editor,
@@ -248,7 +249,7 @@ impl CallHierarchyView {
                 window.viewport_size().width,
             );
         let picker = cx.new(|cx| {
-            Picker::uniform_list(delegate, window, cx)
+            Picker::uniform_list_with_preview(delegate, preview, window, cx)
                 .initial_width(Rems::from_pixels(modal_width, window))
                 .show_scrollbar(true)
                 .max_height(Rems::from_pixels(
@@ -491,51 +492,43 @@ impl CallHierarchyDelegate {
         true
     }
 
-    fn preview_selected(&self, cx: &mut Context<Picker<Self>>) {
-        let call = self.selected_call();
-        self.editor.update(cx, |editor, cx| {
-            editor.clear_row_highlights::<CallHierarchyPreview>();
-            let Some(call) = call else {
-                return;
-            };
-            let snapshot = editor.buffer().read(cx).snapshot(cx);
-            let Some(buffer_snapshot) = snapshot.as_singleton() else {
-                return;
-            };
-            if buffer_snapshot.remote_id() != call.target.buffer.read(cx).remote_id() {
-                return;
-            }
-            let Some(start) = snapshot.anchor_in_buffer(call.target.range.start) else {
-                return;
-            };
-            let Some(end) = snapshot.anchor_in_buffer(call.target.range.end) else {
-                return;
-            };
-            editor.highlight_rows::<CallHierarchyPreview>(
-                start..end,
-                |cx| cx.theme().colors().editor_highlighted_line_background,
-                RowHighlightOptions {
-                    autoscroll: true,
-                    ..RowHighlightOptions::default()
-                },
-                cx,
-            );
-            editor.request_autoscroll(Autoscroll::center(), cx);
-        });
-    }
-
-    fn restore_editor(&self, window: &mut Window, cx: &mut App) {
-        let scroll_position = self.prev_scroll_position;
-        self.editor.update(cx, |editor, cx| {
-            editor.clear_row_highlights::<CallHierarchyPreview>();
-            if let Some(scroll_position) = scroll_position {
-                editor.set_scroll_position(scroll_position, window, cx);
-            }
-        });
+    fn restore_editor(&mut self, window: &mut Window, cx: &mut App) {
+        if let Some(position) = self.prev_scroll_position.take() {
+            self.editor.update(cx, |editor, cx| {
+                if editor.scroll_position(cx) != position {
+                    editor.set_scroll_position(position, window, cx);
+                }
+            });
+        }
     }
 }
 
 impl PickerDelegate for CallHierarchyDelegate {
+    const SOURCE_NAVIGATION: bool = true;
+
+    fn try_get_preview_data_for_match(&self, cx: &App) -> Option<picker::PreviewUpdate> {
+        let location = &self.selected_call()?.target;
+        Some(picker::PreviewUpdate::from_location(location, cx))
+    }
+
+    fn open_in_new_tab(
+        &mut self,
+        _preview: &picker::Preview,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) {
+        self.prev_scroll_position = None;
+        let Some(call) = self.selected_call() else {
+            return;
+        };
+        self.workspace
+            .update(cx, |workspace, cx| {
+                Editor::open_location_in_new_tab(workspace, call.target.clone(), None, window, cx)
+            })
+            .log_err();
+        self.dismissed(window, cx);
+    }
+
     type ListItem = ListItem;
 
     fn name() -> &'static str {
@@ -584,10 +577,9 @@ impl PickerDelegate for CallHierarchyDelegate {
         &mut self,
         ix: usize,
         _window: &mut Window,
-        cx: &mut Context<Picker<Self>>,
+        _cx: &mut Context<Picker<Self>>,
     ) {
         self.selected_index = ix;
-        self.preview_selected(cx);
     }
 
     fn update_matches(
@@ -627,13 +619,13 @@ impl PickerDelegate for CallHierarchyDelegate {
     }
 
     fn confirm(&mut self, secondary: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        self.prev_scroll_position = None;
         let Some(call) = self.selected_call() else {
             return;
         };
 
         let buffer = call.target.buffer.clone();
         let target = call.target.range.start;
-        self.prev_scroll_position = None;
 
         self.workspace
             .update(cx, |workspace, cx| {
@@ -669,8 +661,7 @@ impl PickerDelegate for CallHierarchyDelegate {
         self.dismissed(window, cx);
     }
 
-    fn dismissed(&mut self, window: &mut Window, cx: &mut Context<Picker<Self>>) {
-        self.restore_editor(window, cx);
+    fn dismissed(&mut self, _window: &mut Window, cx: &mut Context<Picker<Self>>) {
         self.view.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
     }
 
@@ -690,7 +681,7 @@ impl PickerDelegate for CallHierarchyDelegate {
         self.collapse_to_parent(window, cx).then(String::new)
     }
 
-    fn render_footer(
+    fn render_footer_controls(
         &self,
         _window: &mut Window,
         cx: &mut Context<Picker<Self>>,
@@ -705,13 +696,9 @@ impl PickerDelegate for CallHierarchyDelegate {
         };
         Some(
             h_flex()
-                .w_full()
-                .p_1p5()
                 .gap_0p5()
                 .justify_end()
                 .flex_wrap()
-                .border_t_1()
-                .border_color(cx.theme().colors().border_variant)
                 .when(!self.root_stack.is_empty(), |this| {
                     this.child(
                         Button::new("collapse-call", "Back")
@@ -864,8 +851,6 @@ enum FetchState {
     NoSymbol,
     Loaded,
 }
-
-struct CallHierarchyPreview;
 
 fn toggle_call_hierarchy(
     editor: Entity<Editor>,
@@ -1803,8 +1788,8 @@ mod tests {
         let highlighted_rows = highlighted_display_rows(&editor, cx);
         assert_eq!(
             highlighted_rows,
-            vec![0],
-            "selecting a call should preview its call site in the editor"
+            Vec::<u32>::new(),
+            "browsing callers keeps the original editor untouched"
         );
 
         cx.dispatch_action(menu::Cancel);

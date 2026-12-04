@@ -1,8 +1,11 @@
 use std::rc::Rc;
 
 use gpui::{Action, FocusHandle, Focusable};
-use ui::{ContextMenu, Divider, FluentBuilder, KeyBinding, PopoverMenu, Tooltip, prelude::*};
+use ui::{
+    ContextMenu, Divider, FluentBuilder, KeyBinding, ModalFooter, PopoverMenu, Tooltip, prelude::*,
+};
 
+use crate::OpenInNewTab;
 use crate::Picker;
 use crate::PickerDelegate;
 use crate::SetPreviewBelow;
@@ -89,35 +92,50 @@ impl<D: PickerDelegate> Picker<D> {
         if let Some(footer) = self.delegate.render_footer(window, cx) {
             return Some(footer);
         }
-        self.render_default_footer(window, cx)
-    }
 
-    fn render_default_footer(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+        let controls = self.delegate.render_footer_controls(window, cx);
         let actions = self.delegate.actions_menu(window, cx);
-
-        if self.preview.is_none() && actions.is_empty() {
+        if self.preview.is_none() && controls.is_none() && actions.is_empty() {
             return None;
         }
 
         let focus_handle = self.focus_handle(cx);
+        let end = h_flex()
+            .flex_wrap()
+            .justify_end()
+            .gap_1()
+            .children(controls)
+            .when(!actions.is_empty(), |end| {
+                end.child(self.render_actions_button(
+                    actions.into(),
+                    focus_handle.clone(),
+                    window,
+                    cx,
+                ))
+            })
+            .when(D::SOURCE_NAVIGATION && self.preview.is_some(), |end| {
+                let button = Button::new("open-in-new-tab", "Open in tab")
+                    .key_binding(
+                        KeyBinding::for_action_in(&OpenInNewTab, &focus_handle, cx)
+                            .size(rems_from_px(12_f32)),
+                    )
+                    .disabled(!self.can_open_in_tab(window, cx))
+                    .on_click(cx.listener(|picker, _, window, cx| {
+                        picker.open_in_new_tab(&OpenInNewTab, window, cx);
+                    }));
+                end.child(
+                    div()
+                        .debug_selector(|| "navigation-new-tab".into())
+                        .child(button),
+                )
+            });
 
         Some(
-            h_flex()
-                .w_full()
-                .p_1p5()
-                .justify_between()
-                .border_t_1()
-                .border_color(cx.theme().colors().border_variant)
-                .when(self.preview.is_some(), |this| {
-                    this.child(self.render_preview_controls(window, cx))
+            ModalFooter::new()
+                .when(self.preview.is_some(), |footer| {
+                    footer.start_slot(self.render_preview_controls(window, cx))
                 })
-                .when(!actions.is_empty(), |this| {
-                    this.child(self.render_actions_button(actions.into(), focus_handle, window, cx))
-                })
+                .end_slot(end)
                 .into_any_element(),
         )
     }

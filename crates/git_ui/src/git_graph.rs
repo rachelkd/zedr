@@ -1090,6 +1090,19 @@ pub fn init(cx: &mut App) {
                         let git_store = git_store.clone();
                         workspace
                             .update(cx, |workspace, cx| {
+                                if crate::source_picker::in_source_editor(workspace, window, cx)
+                                    && let Some(repository) =
+                                        git_store.read(cx).repositories().get(&repo_id).cloned()
+                                {
+                                    return crate::source_picker::history(
+                                        workspace,
+                                        repository,
+                                        log_source.clone(),
+                                        None,
+                                        window,
+                                        cx,
+                                    );
+                                }
                                 open_or_reuse_graph(
                                     workspace,
                                     repo_id,
@@ -2297,6 +2310,7 @@ impl GitGraph {
                 self.log_source.clone(),
                 SearchCommitArgs {
                     query: query.clone(),
+                    line: None,
                     case_sensitive: self.search_state.case_sensitive,
                 },
                 request_tx,

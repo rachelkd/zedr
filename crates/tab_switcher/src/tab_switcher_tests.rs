@@ -150,7 +150,7 @@ async fn test_open_item_on_modifiers_release(cx: &mut gpui::TestAppContext) {
     cx.simulate_mouse_move(first_row.center(), None, Modifiers::control());
     cx.read(|cx| {
         let active_editor = workspace.read(cx).active_item_as::<Editor>(cx).unwrap();
-        assert_eq!(active_editor.read(cx).title(cx), "1.txt");
+        assert_eq!(active_editor.read(cx).title(cx), "2.txt");
     });
 
     cx.simulate_modifiers_change(Modifiers::none());

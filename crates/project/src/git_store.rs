@@ -4274,6 +4274,7 @@ impl GitStore {
                 .context("missing search commit log source")?,
         )?;
         let search_args = SearchCommitArgs {
+            line: envelope.payload.line,
             query: SharedString::from(envelope.payload.query),
             case_sensitive: envelope.payload.case_sensitive,
         };
@@ -7498,6 +7499,7 @@ impl Repository {
                             project_id: project_id.to_proto(),
                             repository_id: repository_id.to_proto(),
                             log_source: Some(log_source_to_proto(&log_source)),
+                            line: search_args.line,
                             query: search_args.query.to_string(),
                             case_sensitive: search_args.case_sensitive,
                         })

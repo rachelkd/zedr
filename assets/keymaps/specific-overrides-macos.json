@@ -25,6 +25,13 @@
     },
   },
   {
+    "context": "(Picker && source_navigation) > Editor || (Picker && source_navigation)",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-alt-t": "picker::OpenInNewTab",
+    },
+  },
+  {
     "context": "FileFinder || (FileFinder > Picker > Editor) || (FileFinder > Picker > menu)",
     "use_key_equivalents": true,
     "bindings": {

@@ -31,7 +31,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use ui::{Color, Icon, IntoElement, Label, LabelCommon};
+use ui::{Color, Icon, IntoElement, Label, LabelCommon, LabelSize};
 use util::ResultExt;
 
 pub const LEADER_UPDATE_THROTTLE: Duration = Duration::from_millis(200);
@@ -136,6 +136,7 @@ pub struct TabContentParams {
     /// Maximum character length for the title. None = use the item's own default (typically MAX_TAB_TITLE_LEN).
     pub max_title_len: Option<usize>,
     pub truncate_title_middle: bool,
+    pub title_size: LabelSize,
 }
 
 impl TabContentParams {
@@ -178,6 +179,7 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
         let text = self.tab_content_text(params.detail.unwrap_or_default(), cx);
 
         Label::new(text)
+            .size(params.title_size)
             .single_line()
             .color(params.text_color())
             .into_any_element()
@@ -218,6 +220,9 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
     fn on_removed(&self, _cx: &mut Context<Self>) {}
     fn workspace_deactivated(&mut self, _window: &mut Window, _: &mut Context<Self>) {}
     fn pane_changed(&mut self, _new_pane_id: EntityId, _cx: &mut Context<Self>) {}
+    /// Called when a navigation action switches to this item from another tab.
+    fn navigated_from(&mut self, _previous: &dyn ItemHandle, _cx: &mut Context<Self>) {}
+
     fn navigate(
         &mut self,
         _: Arc<dyn Any + Send>,
@@ -524,7 +529,13 @@ pub trait ItemHandle: 'static + Send {
     fn deactivated(&self, window: &mut Window, cx: &mut App);
     fn on_removed(&self, cx: &mut App);
     fn workspace_deactivated(&self, window: &mut Window, cx: &mut App);
-    fn navigate(&self, data: Arc<dyn Any + Send>, window: &mut Window, cx: &mut App) -> bool;
+    fn navigate_from(
+        &self,
+        previous: Option<Box<dyn ItemHandle>>,
+        data: Option<Arc<dyn Any + Send + Sync>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool;
     fn item_id(&self) -> EntityId;
     fn to_any_view(&self) -> AnyView;
     fn is_dirty(&self, cx: &App) -> bool;
@@ -1037,8 +1048,23 @@ impl<T: Item> ItemHandle for Entity<T> {
         self.update(cx, |this, cx| this.workspace_deactivated(window, cx));
     }
 
-    fn navigate(&self, data: Arc<dyn Any + Send>, window: &mut Window, cx: &mut App) -> bool {
-        self.update(cx, |this, cx| this.navigate(data, window, cx))
+    fn navigate_from(
+        &self,
+        previous: Option<Box<dyn ItemHandle>>,
+        data: Option<Arc<dyn Any + Send + Sync>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let switched = previous
+            .as_ref()
+            .is_none_or(|item| item.item_id() != self.entity_id());
+        self.update(cx, |item, cx| {
+            let moved = data.is_some_and(|data| item.navigate(data, window, cx));
+            if switched && let Some(previous) = previous {
+                item.navigated_from(previous.as_ref(), cx);
+            }
+            switched || moved
+        })
     }
 
     fn item_id(&self) -> EntityId {

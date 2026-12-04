@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+if [[ $(uname -s) != Darwin || $(uname -m) != arm64 || $(<crates/zed/RELEASE_CHANNEL) != stable ]]; then
+    echo 'This build requires Apple Silicon and a Zed stable release checkout.' >&2
+    exit 1
+fi
+
+mkdir -p .build
+
+export CARGO_INCREMENTAL=0
+export CARGO_TARGET_DIR="$PWD/target"
+export CARGO_PROFILE_TEST_DEBUG=0
+export CARGO_PROFILE_DEV_DEBUG=0
+cargo test --locked --lib --features gpui_platform/runtime_shaders \
+    -p gpui_platform -p ui -p workspace -p editor -p picker_preview -p diagnostics -p lsp_locations \
+    -p outline -p project_symbols -p call_hierarchy -p file_finder -p project_bookmarks \
+    -p tab_switcher -p search -p git_ui -p keymap_editor -p vim
+if [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
+    cargo clean --profile test
+fi
+
+export ZED_UPDATE_EXPLANATION="Install a DMG from the fork's GitHub Releases, or run script/build-macos for a local build."
+export CARGO_PROFILE_RELEASE_DEBUG=0
+export CARGO_PROFILE_RELEASE_LTO=false
+export npm_config_prefix="$root/.build/npm"
+export PATH="$npm_config_prefix/bin:$PATH"
+script/bundle-mac aarch64-apple-darwin
+
+release_dir=target/aarch64-apple-darwin/release
+app="$release_dir/dmg/Zedr.app"
+codesign --verify --deep --strict "$app"
+lipo -verify_arch arm64 "$app/Contents/MacOS/zed"
+"$app/Contents/MacOS/cli" --version
+"$app/Contents/MacOS/zed" --dump-all-actions | python3 -c '
+import json, re, sys
+from pathlib import Path
+registered = {name for action in json.load(sys.stdin)["actions"] for name in [action["name"], *action["deprecated_aliases"]]}
+bindings = Path("assets/keymaps/vim.json").read_text()
+prefixes = "file_finder|git|keymap_editor|picker|text_finder"
+bound = set(re.findall(r"\"((?:" + prefixes + r")::\w+)\"", bindings))
+missing = bound.difference(registered)
+if missing:
+    sys.exit("Missing picker actions in the app: " + ", ".join(sorted(missing)))
+'
+hdiutil verify "$release_dir/Zed-aarch64.dmg"
+mv "$release_dir/Zed-aarch64.dmg" "$root/.build/Zedr-arm64.dmg"

@@ -984,7 +984,7 @@ actions!(
 #[serde(deny_unknown_fields)]
 pub struct GoToDefinition {
     /// Where to show the definitions. Falls back to the `lsp_results_location`
-    /// setting when omitted. A single result is always opened directly.
+    /// setting when omitted.
     #[serde(default)]
     pub open_results_in: Option<OpenResultsIn>,
 }
@@ -995,7 +995,7 @@ pub struct GoToDefinition {
 #[serde(deny_unknown_fields)]
 pub struct GoToDeclaration {
     /// Where to show the declarations. Falls back to the `lsp_results_location`
-    /// setting when omitted. A single result is always opened directly.
+    /// setting when omitted.
     #[serde(default)]
     pub open_results_in: Option<OpenResultsIn>,
 }
@@ -1006,7 +1006,7 @@ pub struct GoToDeclaration {
 #[serde(deny_unknown_fields)]
 pub struct GoToImplementation {
     /// Where to show the implementations. Falls back to the `lsp_results_location`
-    /// setting when omitted. A single result is always opened directly.
+    /// setting when omitted.
     #[serde(default)]
     pub open_results_in: Option<OpenResultsIn>,
 }
@@ -1017,7 +1017,7 @@ pub struct GoToImplementation {
 #[serde(deny_unknown_fields)]
 pub struct GoToTypeDefinition {
     /// Where to show the definitions. Falls back to the `lsp_results_location`
-    /// setting when omitted. A single result is always opened directly.
+    /// setting when omitted.
     #[serde(default)]
     pub open_results_in: Option<OpenResultsIn>,
 }
@@ -1030,7 +1030,7 @@ pub struct FindAllReferences {
     #[serde(default = "default_true")]
     pub always_open_multibuffer: bool,
     /// Where to show the references. Falls back to the `lsp_results_location`
-    /// setting when omitted. A single result is always opened directly.
+    /// setting when omitted.
     #[serde(default)]
     pub open_results_in: Option<OpenResultsIn>,
 }

@@ -150,11 +150,6 @@ impl TabSwitcher {
         let weak_workspace = workspace.weak_handle();
 
         let project = workspace.project().clone();
-        let original_items: Vec<_> = workspace
-            .panes()
-            .iter()
-            .map(|p| (p.clone(), p.read(cx).active_item_index()))
-            .collect();
         workspace.toggle_modal(window, cx, |window, cx| {
             let delegate = TabSwitcherDelegate::new(
                 project,
@@ -166,7 +161,6 @@ impl TabSwitcher {
                 open_in_active_pane,
                 window,
                 cx,
-                original_items,
             );
             TabSwitcher::new(delegate, window, is_global, cx)
         });
@@ -183,9 +177,14 @@ impl TabSwitcher {
         } else {
             window.modifiers().modified().then_some(window.modifiers())
         };
+        let preview = TabSwitcherSettings::get_global(cx)
+            .show_file_preview
+            .then(|| picker_preview::editor_preview(delegate.project.clone(), window, cx));
         Self {
             picker: cx.new(|cx| {
-                if is_global {
+                if let Some(preview) = preview {
+                    return Picker::list_with_preview(delegate, preview, window, cx);
+                } else if is_global {
                     Picker::list(delegate, window, cx)
                 } else {
                     Picker::nonsearchable_list(delegate, window, cx)
@@ -241,7 +240,6 @@ impl Render for TabSwitcher {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .key_context("TabSwitcher")
-            .w(rems(PANEL_WIDTH_REMS))
             .on_modifiers_changed(cx.listener(Self::handle_modifiers_changed))
             .on_action(cx.listener(Self::handle_close_selected_item))
             .child(self.picker.clone())
@@ -265,10 +263,8 @@ pub struct TabSwitcherDelegate {
     workspace: WeakEntity<Workspace>,
     project: Entity<Project>,
     matches: Vec<TabMatch>,
-    original_items: Vec<(Entity<Pane>, usize)>,
     is_all_panes: bool,
     open_in_active_pane: bool,
-    restored_items: bool,
 }
 
 impl TabMatch {
@@ -356,7 +352,6 @@ impl TabSwitcherDelegate {
         open_in_active_pane: bool,
         window: &mut Window,
         cx: &mut Context<TabSwitcher>,
-        original_items: Vec<(Entity<Pane>, usize)>,
     ) -> Self {
         Self::subscribe_to_updates(&workspace, window, cx);
         Self {
@@ -369,8 +364,6 @@ impl TabSwitcherDelegate {
             matches: Vec::new(),
             is_all_panes,
             open_in_active_pane,
-            original_items,
-            restored_items: false,
         }
     }
 
@@ -733,6 +726,7 @@ impl TabSwitcherDelegate {
 }
 
 impl PickerDelegate for TabSwitcherDelegate {
+    const SOURCE_NAVIGATION: bool = true;
     type ListItem = ListItem;
 
     fn name() -> &'static str {
@@ -759,28 +753,15 @@ impl PickerDelegate for TabSwitcherDelegate {
         false
     }
 
-    fn set_selected_index(
-        &mut self,
-        ix: usize,
-        window: &mut Window,
-        cx: &mut Context<Picker<Self>>,
-    ) {
+    fn set_selected_index(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Picker<Self>>) {
         self.selected_index = ix;
-
-        if !self.open_in_active_pane && TabSwitcherSettings::get_global(cx).show_file_preview {
-            let Some(selected_match) = self.matches.get(self.selected_index()) else {
-                return;
-            };
-            selected_match
-                .pane
-                .update(cx, |pane, cx| {
-                    if let Some(index) = pane.index_for_item(selected_match.item.as_ref()) {
-                        pane.activate_item(index, false, false, window, cx);
-                    }
-                })
-                .ok();
-        }
         cx.notify();
+    }
+
+    fn try_get_preview_data_for_match(&self, cx: &App) -> Option<picker::PreviewUpdate> {
+        let item = &self.matches.get(self.selected_index)?.item;
+        let editor = item.act_as::<editor::Editor>(cx)?;
+        picker_preview::editor_location(&editor, cx)
     }
 
     fn separators_after_indices(&self) -> Vec<usize> {
@@ -807,13 +788,6 @@ impl PickerDelegate for TabSwitcherDelegate {
             return;
         };
 
-        self.restored_items = true;
-        for (pane, index) in self.original_items.iter() {
-            pane.update(cx, |this, cx| {
-                this.activate_item(*index, false, false, window, cx);
-            })
-        }
-
         if self.open_in_active_pane {
             self.confirm_open_in_active_pane(selected_match, window, cx);
         } else {
@@ -828,15 +802,7 @@ impl PickerDelegate for TabSwitcherDelegate {
         }
     }
 
-    fn dismissed(&mut self, window: &mut Window, cx: &mut Context<Picker<TabSwitcherDelegate>>) {
-        if !self.restored_items {
-            for (pane, index) in self.original_items.iter() {
-                pane.update(cx, |this, cx| {
-                    this.activate_item(*index, false, false, window, cx);
-                })
-            }
-        }
-
+    fn dismissed(&mut self, _window: &mut Window, cx: &mut Context<Picker<TabSwitcherDelegate>>) {
         self.tab_switcher
             .update(cx, |_, cx| cx.emit(DismissEvent))
             .log_err();
@@ -858,6 +824,7 @@ impl PickerDelegate for TabSwitcherDelegate {
             deemphasized: false,
             max_title_len: Some(usize::MAX),
             truncate_title_middle: true,
+            title_size: LabelSize::Buffer,
         };
         let label = tab_match.item.tab_content(params, window, cx);
 

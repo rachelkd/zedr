@@ -753,6 +753,8 @@ impl LogSource {
 }
 
 pub struct SearchCommitArgs {
+    /// A one-based line to follow through the history of a path.
+    pub line: Option<u32>,
     pub query: SharedString,
     pub case_sensitive: bool,
 }
@@ -3360,7 +3362,14 @@ impl GitRepository for RealGitRepository {
         let git = self.git_binary();
 
         async move {
-            let log_source_args = log_source.get_args();
+            let log_source_args = match (&log_source, search_args.line) {
+                (LogSource::Path(path), Some(line)) => vec![
+                    Cow::Borrowed("--no-patch"),
+                    Cow::Borrowed("-L"),
+                    Cow::Owned(format!("{line},{line}:{}", path.as_unix_str())),
+                ],
+                _ => log_source.get_args(),
+            };
             let mut args = vec!["log", SEARCH_COMMIT_FORMAT];
             let hash_query = commit_hash_search_query(search_args.query.as_str())
                 .map(|query| query.to_ascii_lowercase());
@@ -3409,6 +3418,7 @@ impl GitRepository for RealGitRepository {
                 }
             }
 
+            drop(reader);
             child.status().await?;
             Ok(())
         }

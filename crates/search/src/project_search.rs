@@ -217,7 +217,17 @@ pub fn init(cx: &mut App) {
                 cx.propagate();
                 return;
             }
-            ProjectSearchView::deploy_search(workspace, action, window, cx);
+            if *action == DeploySearch::default()
+                && workspace.active_item_as::<Editor>(cx).is_some()
+                && workspace
+                    .items_of_type::<ProjectSearchView>(cx)
+                    .next()
+                    .is_none()
+            {
+                window.dispatch_action(Box::new(zed_actions::text_finder::Toggle), cx);
+            } else {
+                ProjectSearchView::deploy_search(workspace, action, window, cx);
+            }
             cx.notify();
         });
         workspace.register_action(move |workspace, action: &NewSearch, window, cx| {
@@ -1734,12 +1744,20 @@ impl ProjectSearchView {
         let search = cx.new(|cx| ProjectSearchView::new(weak_workspace, entity, window, cx, None));
         workspace.add_item_to_active_pane(Box::new(search.clone()), None, true, window, cx);
         search.update(cx, |search, cx| {
-            search
-                .included_files_editor
-                .update(cx, |editor, cx| editor.set_text(filter_str, window, cx));
-            search.filters_enabled = true;
+            search.set_included_files(filter_str, window, cx);
             search.focus_query_editor(window, cx)
         });
+    }
+
+    pub(crate) fn set_included_files(
+        &mut self,
+        filter: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.included_files_editor
+            .update(cx, |editor, cx| editor.set_text(filter, window, cx));
+        self.filters_enabled = true;
     }
 
     /// Re-activate the most recently activated search in this pane or the most recent if it has been closed.

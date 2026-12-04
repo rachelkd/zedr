@@ -1352,14 +1352,19 @@ impl Editor {
         project: &Entity<Project>,
         cx: &mut Context<Self>,
     ) -> Option<Task<Result<Vec<Location>>>> {
-        let selection = self.selections.newest_anchor();
-        let multi_buffer = self.buffer.read(cx);
-        let multi_buffer_snapshot = multi_buffer.snapshot(cx);
-        let head = selection
-            .map(|anchor| anchor.to_offset(&multi_buffer_snapshot))
-            .head();
+        self.find_references_at(self.selections.newest_anchor().head(), project, cx)
+    }
 
-        let (buffer, head) = multi_buffer.text_anchor_for_position(head, cx)?;
+    pub fn find_references_at(
+        &mut self,
+        position: Anchor,
+        project: &Entity<Project>,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<Result<Vec<Location>>>> {
+        let (buffer, head) = self
+            .buffer
+            .read(cx)
+            .text_anchor_for_position(position, cx)?;
         let references = project.update(cx, |project, cx| project.references(&buffer, head, cx));
         // Keep every reference, including the one under the cursor, to match the
         // default `find_all_references` multibuffer (`always_open_multibuffer`).
@@ -1538,6 +1543,33 @@ impl Editor {
                 Navigated::Yes
             })
         }))
+    }
+
+    pub fn navigation_position(entry: &NavigationEntry) -> Option<Point> {
+        entry
+            .data
+            .as_ref()
+            .and_then(|data| data.downcast_ref::<NavigationData>())
+            .map(|data| data.cursor_position)
+            .or_else(|| entry.row.map(|row| Point::new(row, 0)))
+    }
+
+    fn push_tag_in_pane(
+        &self,
+        pane: &Entity<Pane>,
+        origin: Option<NavigationEntry>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(origin) = origin else { return };
+        // A newly opened editor receives its own history handle after it is added to the pane.
+        let mut history = pane.read(cx).nav_history_for_item(&cx.entity());
+        let data = self.navigation_data(self.selections.newest_anchor().head(), cx);
+        let target = history.navigation_entry(Some(Arc::new(data)));
+        history.push_tag(Some(origin), Some(target));
+    }
+
+    pub fn current_navigation_entry(&self, cx: &mut Context<Self>) -> Option<NavigationEntry> {
+        self.navigation_entry(self.selections.newest_anchor().head(), cx)
     }
 
     pub(super) fn navigation_entry(
@@ -1831,20 +1863,8 @@ impl Editor {
                                 cx,
                             )
                         {
-                            // We create our own nav history instead of using
-                            // `target_editor.nav_history` because `nav_history`
-                            // seems to be populated asynchronously when an item
-                            // is added to a pane
-                            let mut nav_history = target_pane
-                                .update(cx, |pane, _| pane.nav_history_for_item(&target_editor));
                             target_editor.update(cx, |editor, cx| {
-                                let nav_data = editor
-                                    .navigation_data(editor.selections.newest_anchor().head(), cx);
-                                let target =
-                                    Some(nav_history.navigation_entry(Some(
-                                        Arc::new(nav_data) as Arc<dyn Any + Send + Sync>
-                                    )));
-                                nav_history.push_tag(origin, target);
+                                editor.push_tag_in_pane(&target_pane, origin, cx);
                             })
                         }
                     })
@@ -1979,12 +1999,6 @@ impl Editor {
                                         .unwrap_or(requested_pane);
                                     (editor, target_pane)
                                 });
-                            // We create our own nav history instead of using
-                            // `target_editor.nav_history` because `nav_history`
-                            // seems to be populated asynchronously when an item
-                            // is added to a pane
-                            let mut nav_history = target_pane
-                                .update(cx, |pane, _| pane.nav_history_for_item(&target_editor));
                             target_editor.update(cx, |target_editor, cx| {
                                 // When selecting a definition in a different buffer, disable the nav history
                                 // to avoid creating a history entry at the previous cursor location.
@@ -2025,15 +2039,7 @@ impl Editor {
                                     |s| s.select_anchor_ranges(target_ranges),
                                 );
 
-                                let nav_data = target_editor.navigation_data(
-                                    target_editor.selections.newest_anchor().head(),
-                                    cx,
-                                );
-                                let target =
-                                    Some(nav_history.navigation_entry(Some(
-                                        Arc::new(nav_data) as Arc<dyn Any + Send + Sync>
-                                    )));
-                                nav_history.push_tag(origin, target);
+                                target_editor.push_tag_in_pane(&target_pane, origin, cx);
                                 pane.update(cx, |pane, _| pane.enable_history());
                                 Navigated::Yes
                             });
@@ -2193,8 +2199,46 @@ impl Editor {
         self.navigate_to_hover_links(None, vec![link], origin, split, window, cx)
     }
 
+    /// Opens a regular, independent view of a source location, including in the current file.
+    pub fn open_location_in_new_tab(
+        workspace: &mut Workspace,
+        location: Location,
+        origin: Option<NavigationEntry>,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let previous = workspace.active_item(cx);
+        let range = language::OffsetRangeExt::to_point(
+            &location.range,
+            &location.buffer.read(cx).text_snapshot(),
+        );
+        let editor = cx.new(|cx| {
+            Self::for_buffer(
+                location.buffer,
+                Some(workspace.project().clone()),
+                window,
+                cx,
+            )
+        });
+        workspace.active_pane().update(cx, |pane, cx| {
+            pane.add_item_as_new_tab(Box::new(editor.clone()), window, cx)
+        });
+        editor.update(cx, |editor, cx| {
+            editor.change_selections(
+                SelectionEffects::scroll(Autoscroll::center()).unfold(),
+                window,
+                cx,
+                |selections| selections.select_ranges([range]),
+            );
+            if let Some(previous) = previous {
+                editor.navigated_from(previous.as_ref(), cx);
+            }
+            editor.push_tag_in_pane(workspace.active_pane(), origin, cx);
+        });
+    }
+
     /// Opens a multibuffer with the given project locations in it.
-    pub(super) fn open_locations_in_multibuffer(
+    pub fn open_locations_in_multibuffer(
         workspace: &mut Workspace,
         locations: std::collections::HashMap<Entity<Buffer>, Vec<Range<Point>>>,
         title: String,

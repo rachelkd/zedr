@@ -1,10 +1,12 @@
 mod header;
+mod jump_scroll;
 mod mouse;
 
 #[cfg(test)]
 pub(crate) use header::StickyHeader;
 pub use header::file_status_label_color;
 pub(crate) use header::{header_jump_data, render_buffer_header};
+pub(crate) use jump_scroll::SplitScrollFrame;
 
 use crate::{
     BUFFER_HEADER_PADDING, BlockId, ChunkRendererContext, ChunkReplacement, CodeActionSource,
@@ -355,6 +357,7 @@ pub struct EditorElement {
     editor: Entity<Editor>,
     style: EditorStyle,
     split_side: Option<SplitSide>,
+    split_scroll: Option<Rc<SplitScrollFrame>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -371,11 +374,13 @@ impl EditorElement {
             editor: editor.clone(),
             style,
             split_side: None,
+            split_scroll: None,
         }
     }
 
-    pub fn set_split_side(&mut self, side: SplitSide) {
+    pub(crate) fn set_split_side(&mut self, side: SplitSide, scroll: Rc<SplitScrollFrame>) {
         self.split_side = Some(side);
+        self.split_scroll = Some(scroll);
     }
 
     fn register_actions(&self, window: &mut Window, cx: &mut App) {
@@ -7115,18 +7120,15 @@ impl Gutter<'_> {
     }
 }
 
-pub fn render_breadcrumb_text(
+/// The highlighted path shared by editor breadcrumbs and source previews.
+pub fn breadcrumb_segments(
     mut segments: Vec<HighlightedText>,
     breadcrumb_font: Option<Font>,
-    prefix: Option<gpui::AnyElement>,
-    active_item: &dyn ItemHandle,
-    multibuffer_header: bool,
-    window: &mut Window,
+    mark_dirty_filename: bool,
+    window: &Window,
     cx: &App,
-) -> gpui::AnyElement {
+) -> gpui::Div {
     const MAX_SEGMENTS: usize = 12;
-
-    let element = h_flex().flex_grow_1().text_ui(cx);
 
     let prefix_end_ix = cmp::min(segments.len(), MAX_SEGMENTS / 2);
     let suffix_start_ix = cmp::max(
@@ -7155,8 +7157,7 @@ pub fn render_breadcrumb_text(
         text_style.color = Color::Muted.color(cx);
 
         if index == 0
-            && !workspace::TabBarSettings::get_global(cx).show
-            && active_item.is_dirty(cx)
+            && mark_dirty_filename
             && let Some(styled_element) = apply_dirty_filename_style(&segment, &text_style, cx)
         {
             return styled_element;
@@ -7171,14 +7172,30 @@ pub fn render_breadcrumb_text(
         Label::new("›").color(Color::Placeholder).into_any_element()
     });
 
-    let breadcrumbs_stack = h_flex()
-        .gap_1()
-        .when(multibuffer_header, |this| {
-            this.pl_2()
-                .border_l_1()
-                .border_color(cx.theme().colors().border.opacity(0.6))
-        })
-        .children(breadcrumbs);
+    h_flex().gap_1().children(breadcrumbs)
+}
+
+pub fn render_breadcrumb_text(
+    segments: Vec<HighlightedText>,
+    breadcrumb_font: Option<Font>,
+    prefix: Option<gpui::AnyElement>,
+    active_item: &dyn ItemHandle,
+    multibuffer_header: bool,
+    window: &mut Window,
+    cx: &App,
+) -> gpui::AnyElement {
+    let element = h_flex().flex_grow_1().text_ui(cx);
+    let mark_dirty_filename =
+        !workspace::TabBarSettings::get_global(cx).show && active_item.is_dirty(cx);
+    let breadcrumbs_stack =
+        breadcrumb_segments(segments, breadcrumb_font, mark_dirty_filename, window, cx).when(
+            multibuffer_header,
+            |this| {
+                this.pl_2()
+                    .border_l_1()
+                    .border_color(cx.theme().colors().border.opacity(0.6))
+            },
+        );
 
     let breadcrumbs = if let Some(prefix) = prefix {
         h_flex().gap_1p5().child(prefix).child(breadcrumbs_stack)
@@ -8708,8 +8725,11 @@ impl Element for EditorElement {
                         autoscroll_request,
                         autoscroll_containing_element,
                         needs_horizontal_autoscroll,
+                        navigation_scroll,
                     ) = self.editor.update(cx, |editor, cx| {
                         let autoscroll_request = editor.scroll_manager.take_autoscroll_request();
+                        let navigation_scroll =
+                            mem::take(&mut editor.scroll_manager.navigation_scroll);
 
                         let autoscroll_containing_element =
                             autoscroll_request.is_some() || editor.has_pending_selection();
@@ -8730,10 +8750,23 @@ impl Element for EditorElement {
                             autoscroll_request,
                             autoscroll_containing_element,
                             needs_horizontal_autoscroll,
+                            navigation_scroll,
                         )
                     });
 
                     let mut scroll_position = snapshot.scroll_position();
+                    let (animated_top, horizontal_autoscroll) = self.jump_scroll_frame(
+                        &snapshot,
+                        bounds.size,
+                        line_height,
+                        navigation_scroll,
+                        autoscroll_request.filter(|_| needs_horizontal_autoscroll.0),
+                        window,
+                        cx,
+                    );
+                    if let Some(top) = animated_top {
+                        scroll_position.y = top;
+                    }
                     if !line_height.is_zero() {
                         scroll_position.y = window
                             .pixel_snap_f64(scroll_position.y * f64::from(line_height))
@@ -9364,18 +9397,16 @@ impl Element for EditorElement {
                             scroll_position.x = scroll_max.x.min(scroll_position.x);
                         }
 
-                        if needs_horizontal_autoscroll.0
-                            && let Some(new_scroll_position) = editor.autoscroll_horizontally(
-                                start_row,
-                                editor_width,
-                                scroll_width,
-                                em_advance,
-                                &line_layouts,
-                                autoscroll_request,
-                                window,
-                                cx,
-                            )
-                        {
+                        if let Some(new_scroll_position) = editor.autoscroll_horizontally(
+                            start_row,
+                            editor_width,
+                            scroll_width,
+                            em_advance,
+                            &line_layouts,
+                            horizontal_autoscroll,
+                            window,
+                            cx,
+                        ) {
                             scroll_position.x = new_scroll_position.x;
                         }
                     });
@@ -10027,6 +10058,7 @@ impl Element for EditorElement {
                     EditorLayout {
                         mode,
                         position_map,
+                        animated_top,
                         visible_display_row_range: start_row..end_row,
                         wrap_guides,
                         indent_guides,
@@ -10239,6 +10271,7 @@ impl ScrollbarLayoutInformation {
 
 pub struct EditorLayout {
     position_map: Rc<PositionMap>,
+    animated_top: Option<f64>,
     hitbox: Hitbox,
     gutter_hitbox: Hitbox,
     content_origin: gpui::Point<Pixels>,

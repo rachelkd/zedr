@@ -223,6 +223,13 @@ impl Editor {
         self.clear_highlights(HighlightKey::HoveredLinkState, cx);
     }
 
+    pub(super) fn previews_clicked_definition(&self, split: bool, cx: &App) -> bool {
+        !split
+            && self.lsp_data_enabled()
+            && self.workspace().is_some()
+            && EditorSettings::get_global(cx).lsp_results_location == OpenResultsIn::Picker
+    }
+
     pub(crate) fn handle_click_hovered_link(
         &mut self,
         point: PointForPosition,
@@ -256,7 +263,8 @@ impl Editor {
                     || (self.lsp_data_enabled() && matches!(link, HoverLink::LspLocation(..)))
             });
         }
-        if refresh && point.as_valid().is_some() {
+        let preview = self.previews_clicked_definition(split, cx);
+        if !preview && refresh && point.as_valid().is_some() {
             self.select(
                 SelectPhase::Begin {
                     position: point.next_valid,
@@ -303,7 +311,9 @@ impl Editor {
                 let definitions = definitions.await.log_err().flatten().unwrap_or_default();
                 editor
                     .update_in(cx, |editor, window, cx| {
-                        if editor.workspace().map(|workspace| workspace.downgrade()) != workspace
+                        if (preview && !editor.focus_handle(cx).contains_focused(window, cx))
+                            || editor.workspace().map(|workspace| workspace.downgrade())
+                                != workspace
                             || !editor.buffer.read(cx).snapshot(cx).can_resolve(&position)
                         {
                             return;
@@ -401,10 +411,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !split
-            && self.lsp_data_enabled()
-            && self.workspace().is_some()
-            && EditorSettings::get_global(cx).lsp_results_location == OpenResultsIn::Picker
+        if self.previews_clicked_definition(split, cx)
             && links.iter().all(|link| matches!(link, HoverLink::Text(_)))
         {
             let action = OpenDefinitionLocations(Arc::new(DefinitionLocations {
@@ -422,6 +429,12 @@ impl Editor {
             }));
             let focus_handle = self.focus_handle(cx);
             window.defer(cx, move |window, cx| {
+                let Some(editor) = action.0.editor.upgrade() else {
+                    return;
+                };
+                if !editor.focus_handle(cx).contains_focused(window, cx) {
+                    return;
+                }
                 if window.is_action_available_in(&action, &focus_handle) {
                     focus_handle.dispatch_action(&action, window, cx);
                 } else {

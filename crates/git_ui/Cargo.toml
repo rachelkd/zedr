@@ -46,6 +46,7 @@ menu.workspace = true
 multi_buffer.workspace = true
 notifications.workspace = true
 picker.workspace = true
+picker_preview.workspace = true
 project.workspace = true
 prompt_store.workspace = true
 rand.workspace = true

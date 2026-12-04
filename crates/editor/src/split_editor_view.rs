@@ -1,4 +1,4 @@
-use std::cmp;
+use std::{cmp, rc::Rc};
 
 use collections::{HashMap, HashSet};
 use gpui::{
@@ -19,8 +19,8 @@ use crate::{
     DisplayRow, Editor, EditorSnapshot, EditorStyle, FILE_HEADER_HEIGHT,
     MULTI_BUFFER_EXCERPT_HEADER_HEIGHT, RowExt, StickyHeaderExcerpt,
     display_map::Block,
-    element::{EditorElement, SplitSide, header_jump_data, render_buffer_header},
-    scroll::ScrollOffset,
+    element::{EditorElement, SplitScrollFrame, SplitSide, header_jump_data, render_buffer_header},
+    scroll::{NavigationScroll, ScrollOffset},
     split::SplittableEditor,
 };
 
@@ -143,8 +143,9 @@ impl RenderOnce for SplitEditorView {
         let mut lhs = EditorElement::new(&lhs_editor, self.style.clone());
         let mut rhs = EditorElement::new(&rhs_editor, self.style.clone());
 
-        lhs.set_split_side(SplitSide::Left);
-        rhs.set_split_side(SplitSide::Right);
+        let scroll_frame = Rc::new(SplitScrollFrame::default());
+        lhs.set_split_side(SplitSide::Left, scroll_frame.clone());
+        rhs.set_split_side(SplitSide::Right, scroll_frame.clone());
 
         let left_ratio = self.split_state.read(cx).left_ratio();
         let right_ratio = self.split_state.read(cx).right_ratio();
@@ -171,11 +172,22 @@ impl RenderOnce for SplitEditorView {
             .child(
                 h_flex()
                     .with_dynamic_prepaint_order(move |_window, cx| {
-                        let lhs_needs = lhs_editor_for_order.read(cx).has_autoscroll_request();
-                        let rhs_needs = rhs_editor_for_order.read(cx).has_autoscroll_request();
-                        match (lhs_needs, rhs_needs) {
-                            (false, true) => smallvec![2, 1, 0],
-                            _ => smallvec![0, 1, 2],
+                        scroll_frame.reset();
+                        let priority = |editor: &Editor| {
+                            (
+                                editor.has_autoscroll_request(),
+                                !matches!(
+                                    editor.scroll_manager.navigation_scroll,
+                                    NavigationScroll::None
+                                ),
+                            )
+                        };
+                        if priority(rhs_editor_for_order.read(cx))
+                            > priority(lhs_editor_for_order.read(cx))
+                        {
+                            smallvec![2, 1, 0]
+                        } else {
+                            smallvec![0, 1, 2]
                         }
                     })
                     .id("split-editor-view")
@@ -367,7 +379,12 @@ impl SplitBufferHeadersElement {
         let snapshot = self
             .rhs_editor
             .update(cx, |editor, cx| editor.snapshot(window, cx));
-        let scroll_position = snapshot.scroll_position();
+        let scroll_position = self
+            .rhs_editor
+            .read(cx)
+            .last_position_map
+            .as_ref()
+            .map_or_else(|| snapshot.scroll_position(), |map| map.scroll_position);
 
         // Compute right margin to avoid overlapping the scrollbar
         let content_bounds = self.content_bounds(bounds, cx);

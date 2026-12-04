@@ -5,7 +5,7 @@ use crate::{
     display_map::{HighlightKey, ToDisplayPoint},
     editor_settings::SeedQuerySetting,
     persistence::{EditorDb, SerializedEditor},
-    scroll::{ScrollAnchor, ScrollOffset},
+    scroll::{NavigationScroll, ScrollAnchor, ScrollOffset},
 };
 use anyhow::{Context as _, Result, anyhow};
 use collections::{HashMap, HashSet};
@@ -650,6 +650,24 @@ impl Item for Editor {
         }
     }
 
+    fn navigated_from(&mut self, previous: &dyn workspace::ItemHandle, cx: &mut Context<Self>) {
+        if let Some(source) = previous
+            .downcast::<Editor>()
+            .or_else(|| previous.act_as::<Editor>(cx))
+            && source.entity_id() != cx.entity_id()
+            && let Some(map) = &source.read(cx).last_position_map
+            && let Some(file) = map.snapshot.buffer_snapshot().as_singleton()
+            && self
+                .buffer
+                .read(cx)
+                .as_singleton()
+                .is_some_and(|buffer| buffer.read(cx).remote_id() == file.remote_id())
+        {
+            let (anchor, _) = ScrollAnchor::for_position(map.scroll_position, &map.snapshot);
+            self.scroll_manager.navigation_scroll = NavigationScroll::FromTab(anchor);
+        }
+    }
+
     fn navigate(
         &mut self,
         data: Arc<dyn Any + Send>,
@@ -696,6 +714,7 @@ impl Item for Editor {
                     cx,
                     |s| s.select_ranges([offset..offset]),
                 );
+                self.scroll_manager.navigation_scroll = NavigationScroll::InEditor;
                 true
             }
         } else {
@@ -826,6 +845,7 @@ impl Item for Editor {
                         params.max_title_len.unwrap_or(MAX_TAB_TITLE_LEN),
                     )
                 })
+                .size(params.title_size)
                 .single_line()
                 .color(label_color)
                 .when(params.truncate_title_middle, |this| {

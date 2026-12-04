@@ -555,7 +555,18 @@ impl Project {
         command: String,
         cx: &mut Context<Self>,
     ) -> Task<Result<smol::process::Command>> {
-        let path = self.first_project_directory(cx);
+        self.exec_in_shell_at(command, None, cx)
+    }
+
+    pub fn exec_in_shell_at(
+        &self,
+        command: String,
+        directory: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<smol::process::Command>> {
+        let path = directory
+            .clone()
+            .or_else(|| self.first_project_directory(cx));
         let remote_client = self.remote_client.clone();
         let settings = self.terminal_settings(&path, cx).clone();
         let shell = remote_client
@@ -585,7 +596,7 @@ impl Project {
                             Some(command),
                             &args,
                             &env,
-                            None,
+                            directory.map(|path| path.to_string_lossy().into_owned()),
                             None,
                             Interactive::No,
                         )?;

@@ -1310,6 +1310,22 @@ impl Buffer {
         self.history.redo_stack.last()
     }
 
+    /// Transactions still available to undo or redo, most recent first on each stack.
+    pub fn undo_history(&self) -> impl Iterator<Item = (bool, &Transaction)> {
+        self.history
+            .undo_stack
+            .iter()
+            .rev()
+            .map(|entry| (false, &entry.transaction))
+            .chain(
+                self.history
+                    .redo_stack
+                    .iter()
+                    .rev()
+                    .map(|entry| (true, &entry.transaction)),
+            )
+    }
+
     pub fn start_transaction(&mut self) -> Option<TransactionId> {
         self.start_transaction_at(Instant::now())
     }

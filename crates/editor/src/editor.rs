@@ -109,7 +109,7 @@ pub use editor_settings::{
 };
 pub use element::{
     CursorLayout, EditorElement, HighlightedRange, HighlightedRangeLine, PointForPosition,
-    file_status_label_color, render_breadcrumb_text,
+    breadcrumb_segments, file_status_label_color, render_breadcrumb_text,
 };
 pub use git::blame::{BlameRenderer, GitBlame, MAX_RELATIVE_TIMESTAMP};
 pub use git::{
@@ -9743,6 +9743,12 @@ impl Editor {
         } else {
             vec![]
         }
+    }
+
+    pub fn background_highlight_ranges(&self, key: HighlightKey) -> &[Range<Anchor>] {
+        self.background_highlights
+            .get(&key)
+            .map_or(&[], |(_, ranges)| ranges)
     }
 
     pub fn has_background_highlights(&self, key: HighlightKey) -> bool {

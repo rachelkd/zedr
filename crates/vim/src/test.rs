@@ -25,7 +25,7 @@ use ui::Pixels;
 use util::{path, test::marked_text_ranges};
 pub use vim_test_context::*;
 
-use gpui::VisualTestContext;
+use gpui::{VisualContext as _, VisualTestContext};
 use indoc::{formatdoc, indoc};
 use project::FakeFs;
 use search::BufferSearchBar;
@@ -3387,6 +3387,79 @@ async fn test_send_keystrokes_no_key_equivalent_mapping_46509(cx: &mut gpui::Tes
 }
 
 #[gpui::test]
+async fn test_uncommitted_split_diff_scrolls_both_sides_together(cx: &mut gpui::TestAppContext) {
+    use editor::test::scroll_frame;
+    use git_ui::project_diff::ProjectDiff;
+    use gpui::UpdateGlobal;
+    use settings::DiffViewStyle;
+
+    VimTestContext::init(cx);
+    cx.update(|cx| {
+        VimTestContext::init_keybindings(true, cx);
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |s| {
+                s.editor.diff_view_style = Some(DiffViewStyle::Split);
+            })
+        });
+    });
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/repo"),
+        json!({
+            ".git": {},
+            "a.txt": "after\n".repeat(10),
+            "b.txt": "after\n".repeat(150),
+        }),
+    )
+    .await;
+    fs.set_head_and_index_for_repo(
+        path!("/repo/.git").as_ref(),
+        &[
+            ("a.txt", "before\n".repeat(8)),
+            ("b.txt", "before\n".repeat(150)),
+        ],
+    );
+    let project = project::Project::test(fs, [path!("/repo").as_ref()], cx).await;
+    let (multi, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let workspace = multi.read_with(cx, |multi, _| multi.workspace().clone());
+    cx.focus(&workspace);
+    cx.dispatch_action(zed_actions::git::ViewUncommittedChanges);
+    cx.run_until_parked();
+    let [left, right] = workspace.read_with(cx, |workspace, cx| {
+        let item = workspace.active_item_as::<ProjectDiff>(cx).unwrap();
+        let split = item.read(cx).editor(cx);
+        let split = split.read(cx);
+        [
+            split.lhs_editor().unwrap().clone(),
+            split.rhs_editor().clone(),
+        ]
+    });
+    let frame = |cx: &mut VisualTestContext| {
+        let [(left, left_target), (right, right_target)] =
+            [&left, &right].map(|side| scroll_frame(side, cx));
+        assert_eq!(left_target, right_target);
+        assert_eq!(left, right, "diff halves painted different top rows");
+        (left, left_target)
+    };
+    for focused in [&right, &left] {
+        cx.focus(focused);
+        for key in ["ctrl-d", "ctrl-u"] {
+            let (start, _) = frame(cx);
+            cx.simulate_keystrokes(key);
+            let (first, target) = frame(cx);
+            assert!((target - start).abs() > 1.);
+            assert!((first - start).abs() < 0.1);
+            cx.executor().advance_clock(Duration::from_millis(40));
+            let (moving, _) = frame(cx);
+            assert!(start.min(target) < moving && moving < start.max(target));
+            cx.executor().advance_clock(Duration::from_millis(200));
+            assert!((frame(cx).0 - target).abs() < 0.1);
+        }
+    }
+}
+
+#[gpui::test]
 async fn test_project_search_opens_in_normal_mode(cx: &mut gpui::TestAppContext) {
     VimTestContext::init(cx);
 
@@ -3395,7 +3468,7 @@ async fn test_project_search_opens_in_normal_mode(cx: &mut gpui::TestAppContext)
         path!("/dir"),
         json!({
             "file_a.rs": "// File A.",
-            "file_b.rs": "// File B.",
+            "file_b.rs": "// File A match.\n".repeat(150),
         }),
     )
     .await;
@@ -3428,13 +3501,23 @@ async fn test_project_search_opens_in_normal_mode(cx: &mut gpui::TestAppContext)
 
     project_search::perform_project_search(&search_view, "File A", cx);
 
-    search_view.update(cx, |search_view, cx| {
-        let vim_mode = search_view
-            .results_editor()
-            .read(cx)
+    let editor = search_view.read_with(cx, |view, _| view.results_editor().clone());
+    editor.read_with(cx, |editor, cx| {
+        let vim_mode = editor
             .addon::<VimAddon>()
             .map(|addon| addon.entity.read(cx).mode);
 
         assert_eq!(vim_mode, Some(Mode::Normal));
     });
+
+    cx.focus(&editor);
+    let (start, _) = editor::test::scroll_frame(&editor, cx);
+    cx.simulate_keystrokes("ctrl-d");
+    let (down, target) = editor::test::scroll_frame(&editor, cx);
+    assert!((down - start).abs() < 0.1 && target > start + 1.);
+    cx.executor().advance_clock(Duration::from_millis(200));
+    assert!((editor::test::scroll_frame(&editor, cx).0 - target).abs() < 0.1);
+    cx.simulate_keystrokes("ctrl-u");
+    let (up, back) = editor::test::scroll_frame(&editor, cx);
+    assert!((up - target).abs() < 0.1 && (back - start).abs() < 0.1);
 }

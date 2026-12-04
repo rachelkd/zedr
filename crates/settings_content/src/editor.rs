@@ -196,12 +196,9 @@ pub struct EditorSettingsContent {
     /// Default: FindAllReferences
     pub go_to_definition_fallback: Option<GoToDefinitionFallback>,
 
-    /// Where to show LSP results that can contain multiple locations
-    /// (Go to Definition, Go to Implementation, Find All References). A single
-    /// result always opens directly. Individual actions can override this with
-    /// their `open_results_in` argument.
+    /// Where to show navigation results. Individual actions can override this with `open_results_in`.
     ///
-    /// Default: multi_buffer
+    /// Default: picker
     pub lsp_results_location: Option<OpenResultsIn>,
 
     /// How to scroll the target into view when navigating to a definition or reference
@@ -907,9 +904,9 @@ pub enum GoToDefinitionFallback {
 #[serde(rename_all = "snake_case")]
 pub enum OpenResultsIn {
     /// Open the results in a multibuffer.
-    #[default]
     MultiBuffer,
-    /// Open the results in a filterable picker.
+    /// Open the results in a filterable picker with a source preview.
+    #[default]
     Picker,
 }
 

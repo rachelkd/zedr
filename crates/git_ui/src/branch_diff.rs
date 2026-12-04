@@ -72,7 +72,16 @@ impl Addon for BranchDiffAddon {
 impl BranchDiff {
     pub(crate) fn register(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
         workspace.register_action(|workspace, _: &DeployBranchDiff, window, cx| {
-            Self::deploy_branch_diff(workspace, window, cx)
+            if crate::source_picker::in_source_editor(workspace, window, cx) {
+                crate::source_picker::changes(
+                    workspace,
+                    crate::source_picker::Changes::Branch,
+                    window,
+                    cx,
+                );
+            } else {
+                Self::deploy_branch_diff(workspace, window, cx);
+            }
         });
         workspace.register_action(Self::compare_with_branch);
         workspace::register_serializable_item::<Self>(cx);

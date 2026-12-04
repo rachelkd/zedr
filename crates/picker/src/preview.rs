@@ -3,12 +3,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{AnyElement, App, Entity, IntoElement, Window};
-use language::{Anchor, Buffer, HighlightedText};
+use language::{Anchor, Buffer, HighlightedText, OffsetRangeExt as _};
 use project::Symbol;
 
 /// The editor-agnostic interface a [`Picker`](crate::Picker) uses to drive its
 /// preview.
 pub trait PreviewBackend: 'static {
+    fn open_in_new_tab(&self, _window: &mut Window, _cx: &mut App) -> bool {
+        false
+    }
+    fn scroll(&self, _pages: f32, _window: &mut Window, _cx: &mut App) {}
     fn update(&self, update: Update, window: &mut Window, cx: &mut App);
     fn render(&self, layout: Layout, cx: &mut App) -> AnyElement;
     /// Called after a resize to let the preview do resizing logic like scrolling.
@@ -39,8 +43,18 @@ impl Preview {
         }
     }
 
+    pub fn open_in_new_tab(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.content.open_in_new_tab(window, cx)
+    }
+
     pub fn update(&mut self, update: Update, window: &mut Window, cx: &mut App) {
         self.content.update(update, window, cx);
+    }
+
+    pub(crate) fn scroll(&self, pages: f32, window: &mut Window, cx: &mut App) {
+        if self.layout != Layout::Hidden {
+            self.content.scroll(pages, window, cx);
+        }
     }
 
     pub fn render(&self, cx: &mut App) -> impl IntoElement {
@@ -57,12 +71,17 @@ impl Preview {
 }
 
 /// Identifies what a preview should show.
+#[derive(Clone)]
 pub enum PreviewSource {
     /// The buffer is identified by its absolute path; the preview opens it.
     ///
     /// Used by pickers (like the file finder) that only know the path of the
     /// match.
     Path(PathBuf),
+    /// A file position recorded before its buffer is open.
+    PathAt(PathBuf, language::Point),
+    /// Load a source snapshot on demand, for example the patch for a Git commit.
+    Deferred(std::rc::Rc<dyn Fn(&mut App) -> gpui::Task<anyhow::Result<language::Location>>>),
     /// The buffer is provided directly.
     ///
     /// Used by pickers (like the text picker) that already hold the matched
@@ -83,6 +102,7 @@ pub enum PreviewSource {
     Message(HighlightedText),
 }
 
+#[derive(Clone)]
 pub struct MatchLocation {
     /// The location of the match (for highlighting)
     pub anchor_range: Range<Anchor>,
@@ -91,6 +111,7 @@ pub struct MatchLocation {
 }
 
 /// An update for the [`Preview`] window of a [`Picker`](crate::Picker).
+#[derive(Clone)]
 pub struct Update {
     /// Where to source the buffer to preview.
     pub source: PreviewSource,
@@ -99,10 +120,30 @@ pub struct Update {
 }
 
 impl Update {
+    pub fn from_location(location: &language::Location, cx: &App) -> Self {
+        let range = location
+            .range
+            .to_offset(&location.buffer.read(cx).text_snapshot());
+        Self::from_buffer(
+            location.buffer.clone(),
+            MatchLocation {
+                anchor_range: location.range.clone(),
+                range,
+            },
+        )
+    }
+
     /// Preview the buffer at `abs_path` without highlighting anything.
     pub fn from_path(abs_path: PathBuf) -> Self {
         Self {
             source: PreviewSource::Path(abs_path),
+            match_location: None,
+        }
+    }
+
+    pub fn from_path_at(path: PathBuf, point: language::Point) -> Self {
+        Self {
+            source: PreviewSource::PathAt(path, point),
             match_location: None,
         }
     }

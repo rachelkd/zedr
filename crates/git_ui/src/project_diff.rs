@@ -120,6 +120,16 @@ impl ProjectDiff {
         cx: &mut Context<Workspace>,
     ) {
         let project = workspace.project().clone();
+        if crate::source_picker::in_source_editor(workspace, window, cx) {
+            let changes = if project.read(cx).git_store().read(cx).diff_base()
+                == GitDiffBaseSetting::DefaultBranch
+            {
+                crate::source_picker::Changes::Branch
+            } else {
+                crate::source_picker::Changes::Hunks
+            };
+            return crate::source_picker::changes(workspace, changes, window, cx);
+        }
         if project.read(cx).git_store().read(cx).diff_base() == GitDiffBaseSetting::DefaultBranch {
             BranchDiff::deploy_branch_diff(workspace, window, cx);
             return;
@@ -1005,6 +1015,63 @@ mod tests {
     use crate::branch_diff::BranchDiff;
     use crate::project_diff::{self, ProjectDiff};
 
+    #[gpui::test]
+    async fn test_source_picker_git_actions(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/project"),
+            json!({".git":{}, "origin.rs":"original", "other.rs":"untracked source"}),
+        )
+        .await;
+        fs.set_head_and_index_for_repo(
+            Path::new(path!("/project/.git")),
+            &[("origin.rs", "original".into())],
+        );
+        fs.set_status_for_repo(
+            Path::new(path!("/project/.git")),
+            &[("other.rs", git::status::FileStatus::Untracked)],
+        );
+        let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+        project
+            .update(cx, |project, cx| project.git_scans_complete(cx))
+            .await;
+        let worktree = project.read_with(cx, |p, cx| p.worktrees(cx).next().unwrap().read(cx).id());
+        let (multi, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi.read_with(cx, |multi, _| multi.workspace().clone());
+        let origin = workspace
+            .update_in(cx, |w, window, cx| {
+                w.open_path((worktree, rel_path("origin.rs")), None, true, window, cx)
+            })
+            .await
+            .unwrap()
+            .downcast::<Editor>()
+            .unwrap();
+        for action in [
+            Box::new(project_diff::Diff) as Box<dyn gpui::Action>,
+            Box::new(project_diff::DeployBranchDiff),
+            Box::new(crate::source_picker::FindStatus),
+        ] {
+            cx.update(|window, cx| window.dispatch_action(action, cx));
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("navigation-new-tab").is_some());
+            cx.dispatch_action(menu::Cancel);
+            workspace.read_with(cx, |w, cx| {
+                assert_eq!(w.active_item_as::<Editor>(cx).unwrap(), origin)
+            });
+        }
+        cx.dispatch_action(crate::source_picker::FindStatus);
+        cx.run_until_parked();
+        cx.dispatch_action(picker::OpenInNewTab);
+        cx.run_until_parked();
+        workspace.read_with(cx, |w, cx| {
+            let editor = w.active_item_as::<Editor>(cx).unwrap();
+            assert_ne!(editor, origin);
+            assert_eq!(editor.read(cx).text(cx), "untracked source");
+        });
+    }
+
     #[test]
     fn test_legacy_branch_diff_rows_migrate_to_their_own_kind() {
         use db::sqlez::{
@@ -1222,7 +1289,7 @@ mod tests {
 
         cx.focus(&workspace);
         cx.update(|window, cx| {
-            window.dispatch_action(project_diff::Diff.boxed_clone(), cx);
+            window.dispatch_action(git_actions::ViewUncommittedChanges.boxed_clone(), cx);
         });
         cx.run_until_parked();
         let item = workspace.update(cx, |workspace, cx| {

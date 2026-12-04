@@ -1,3 +1,60 @@
+> [!IMPORTANT]
+> Remove this line to confirm you've reviewed this PR before submitting.
+
+# Zedr
+
+Zedr is my personal fork of Zed for Apple Silicon. I build it on [upstream stable](https://github.com/zed-industries/zed/releases/latest) and use it as my daily editor.
+
+## Features
+
+- **Smooth navigation.** Follow `Ctrl-D` and `Ctrl-U` through files, multibuffer excerpts, and both sides of a split diff. Same-file definition and history jumps animate across tabs, as do `gg` and `G` within a tab. Long jumps show the departure and arrival in at most 200 ms. The animation respects `reduce_motion` and yields to the wheel or trackpad.
+- **Floating source previews.** Browse matches above the current editor. Scroll the full source with the trackpad or `Ctrl-B` and `Ctrl-F`. Press `Esc` to return to the same tab, cursor and scroll position. The preview shows the enclosing class and function above the highlighted match. Source rows and previews use the buffer font size. Matches in the same file scroll into view as you move through the list. **Open in tab** (⌘⌥T) keeps a location, the full reference list, or all grep results. A single definition opens directly in a new tab.
+
+The Vim shortcuts follow my LazyVim and Snacks mappings. Uppercase letters below mean Shift.
+
+| Browse | Shortcuts |
+| --- | --- |
+| Definitions, references, implementations and type definitions | `gd`, `gr`, `gI`, `gy` |
+| Document and workspace symbols, incoming and outgoing calls | `Space ss`, `Space sS`, `gai`, `gao` |
+| Project and file diagnostics | `Space sd`, `Space sD` |
+| Project files, recent files, open tabs, Git-tracked files | `Space ff`, `Space fr`, `Space fb`, `Space fg` |
+| Config files, keybinding definitions, installed extension manifests | `Space fc`, `Space sk`, `Space sp` |
+| Project grep, word or selection, current buffer lines, grep open buffers | `Space /`, `Space sw`, `Space sb`, `Space sB` |
+| TODO comments and the narrower TODO/FIX/FIXME search | `Space st`, `Space sT` |
+| Jump list, marks, file or workspace result locations, edit history | `Space sj`, `Space sm`, `Space sl`, `Space sq`, `Space su` |
+| Git status, changed hunks, changes against the default branch, stashes | `Space gs`, `Space gd`, `Space gD`, `Space gS` |
+| Repository, file and line commit history | `Space gl`, `Space gf`, `Space gb` |
+
+`Space Space` also finds files, `Space ,` lists open tabs, `Space sg` searches the project, and `Space gL` opens repository history. `Space fB` shows tabs from all panes. `Space fF`, `Space fR`, `Space sG` and `Space sW` limit their searches to the active worktree. `Space sR` reopens the last picker.
+
+Project bookmarks use the same source preview. The result-location lists show matches from the most recently active results tab. Edit history previews a change without undoing it.
+
+## Install and update
+
+Quit the running Zed app with **⌘Q**, open `Zedr-arm64.dmg`, and drag **Zedr** into Applications. To upgrade, replace the installed Zedr app with the one from the newer DMG.
+
+Zedr uses the same `~/.config/zed` settings, keybindings, and themes as stock Zed. Both use the extensions and saved workspaces in `~/Library/Application Support/Zed`, including the stable database at `db/0-stable/db.sqlite`. Run one stable app at a time. When switching between them, matching upstream versions avoids issues with database migrations. The stock CLI can open a project in Zedr with `zed --zed /Applications/Zedr.app .`.
+
+## Develop locally
+
+This repository is the full Zed source tree. The `zedr` branch carries my changes on top of upstream stable. Edit the Rust files directly and compare the fork with `git diff v1.31.0`. The [jump animation](crates/editor/src/element/jump_scroll.rs) and the [shared source preview](crates/picker_preview/src/picker_preview.rs) are the starting points for those features.
+
+For a fresh checkout, clone the personal fork and add upstream.
+
+```sh
+git clone -b zedr git@github.com-personal:rachelkd/zedr.git
+cd zedr
+git remote add upstream git@github.com-personal:zed-industries/zed.git
+```
+
+Run `./script/build-macos` on Apple Silicon with the macOS 26 or newer SDK, Rustup, CMake and Node.js. It tests the editor and navigation pickers, builds the app, and verifies its ad hoc signature and disk image. The app is in `target/aarch64-apple-darwin/release/dmg/Zedr.app` and the installer is `.build/Zedr-arm64.dmg`.
+
+## Release updates
+
+The fork's release branch is `zedr`. After its first push, make it the GitHub default branch and enable Actions for scheduled releases. The [Zedr release workflow](.github/workflows/zedr-release.yml) checks the latest upstream stable tag daily, on pushes to `zedr`, and on manual dispatch. It merges upstream into a candidate, builds and tests that commit, then fast-forwards `zedr` and publishes its DMG, matching source and SHA-256 checksums. A merge conflict, failed check or concurrent branch update stops publication. If upstream changes workflow files, a repository secret named `ZEDR_RELEASE_TOKEN` can supply a fine-grained token for this fork with Contents and Workflows write access.
+
+---
+
 # Zed
 
 [![Zed](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zed-industries/zed/main/assets/badge/v0.json)](https://zed.dev)

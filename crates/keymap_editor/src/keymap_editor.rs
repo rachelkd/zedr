@@ -85,6 +85,111 @@ actions!(
     ]
 );
 
+gpui::actions!(keymap_editor, [FindBindings]);
+
+fn find_bindings(
+    workspace: &mut Workspace,
+    _: &FindBindings,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let fs = workspace.app_state().fs.clone();
+    let base = BaseKeymap::get_global(cx).asset_path();
+    let sources = cx.background_spawn(async move {
+        let user = KeymapFile::load_keymap_file(&fs).await?;
+        let mut files = vec![("Your keymap", user)];
+        for asset in base
+            .into_iter()
+            .chain([settings::VIM_KEYMAP_PATH, settings::DEFAULT_KEYMAP_PATH])
+        {
+            files.push((asset, util::asset_str::<SettingsAssets>(asset).into_owned()));
+        }
+        files
+            .into_iter()
+            .map(|(name, contents)| {
+                let bindings = binding_positions(&contents, name)?;
+                Ok::<_, anyhow::Error>((name, contents, bindings))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()
+    });
+    let rows = cx.spawn(async move |_, cx| {
+        let sources = sources.await?;
+        Ok(cx.update(|cx| {
+            let mut entries = Vec::new();
+            for (name, contents, bindings) in sources {
+                let buffer = (name != "Your keymap").then(|| {
+                    cx.new(|cx| {
+                        let mut buffer = language::Buffer::local(contents, cx);
+                        buffer.set_capability(language::Capability::ReadOnly, cx);
+                        buffer
+                    })
+                });
+                for (label, point) in bindings {
+                    let preview = if let Some(buffer) = buffer.as_ref() {
+                        let anchor = buffer.read(cx).anchor_before(point);
+                        picker::PreviewUpdate::from_location(
+                            &language::Location {
+                                buffer: buffer.clone(),
+                                range: anchor..anchor,
+                            },
+                            cx,
+                        )
+                    } else {
+                        picker::PreviewUpdate::from_path_at(paths::keymap_file().clone(), point)
+                    };
+                    entries.push(picker_preview::SourceEntry::new(label, preview));
+                }
+            }
+            entries
+        }))
+    });
+    picker_preview::browse_task(workspace, "Find a key binding…", rows, window, cx);
+}
+
+fn binding_positions(contents: &str, name: &str) -> anyhow::Result<Vec<(String, language::Point)>> {
+    use tree_sitter::{Query, StreamingIterator as _};
+    let json = tree_sitter_json::LANGUAGE.into();
+    let tree = language::with_parser(|parser| -> anyhow::Result<_> {
+        parser.set_language(&json)?;
+        parser
+            .parse(contents, None)
+            .context("Unable to parse keymap")
+    })?;
+    let query = Query::new(
+        &json,
+        r#"
+        (array (object (pair key: (string (string_content) @section)
+              value: (object (pair key: (string) @keys value: (_) @action)))
+              (#eq? @section "bindings")))
+    "#,
+    )?;
+    let mut cursor = tree_sitter::QueryCursor::new();
+    let text = contents.as_bytes();
+    let mut matches = cursor.matches(&query, tree.root_node(), text);
+    let mut rows = Vec::new();
+    while let Some(binding) = matches.next() {
+        let [_, keys, action] = binding.captures() else {
+            continue;
+        };
+        let keys_text: String = serde_json::from_str(keys.node.utf8_text(text)?)?;
+        let value = action.node;
+        let action = if value.kind() == "array" {
+            value.named_child(0).unwrap_or(value)
+        } else {
+            value
+        };
+        let position = keys.node.start_position();
+        rows.push((
+            format!(
+                "{keys_text}  ·  {}  ·  {name}",
+                action.utf8_text(text)?.trim_matches('"')
+            ),
+            language::Point::new(position.row as u32, position.column as u32),
+        ));
+    }
+    Ok(rows)
+}
+
 pub fn init(cx: &mut App) {
     let keymap_event_channel = KeymapEventChannel::new();
     cx.set_global(keymap_event_channel);
@@ -136,6 +241,7 @@ pub fn init(cx: &mut App) {
     });
 
     cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
+        workspace.register_action(find_bindings);
         workspace.register_action(|workspace, action: &ChangeKeybinding, window, cx| {
             open_keymap_editor(Some(action.action.clone()), workspace, window, cx);
         });
@@ -4056,6 +4162,21 @@ mod persistence {
 mod tests {
     use super::*;
     use fs::FakeFs;
+    #[test]
+    fn keybinding_source_positions_include_multiline_and_parameterized_actions() {
+        let source = r#"[{"context":"Editor","bindings":{
+            "g d":"editor::GoToDefinition",
+            "space q":[
+               "sample::Action", {"argument":"value"}
+            ]
+        }, "unbind":{"tab":"unused::Action"}}]"#;
+        let rows = super::binding_positions(source, "keymap.json").unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].1.row, 1);
+        assert_eq!(rows[1].1.row, 2);
+        assert!(rows[1].0.contains("sample::Action"));
+    }
+
     use gpui::{TestAppContext, VisualTestContext};
     use project::Project;
     use serde_json::json;

@@ -14,6 +14,8 @@ pub enum LabelSize {
     Small,
     /// The extra small size of a label.
     XSmall,
+    /// The current editor buffer font size, including zoom.
+    Buffer,
     /// An arbitrary custom size specified in rems.
     Custom(Rems),
 }
@@ -243,6 +245,7 @@ impl RenderOnce for LabelLike {
                 LabelSize::Default => this.text_ui(cx),
                 LabelSize::Small => this.text_ui_sm(cx),
                 LabelSize::XSmall => this.text_ui_xs(cx),
+                LabelSize::Buffer => this.text_buffer(cx),
                 LabelSize::Custom(size) => this.text_size(size),
             })
             .when(self.line_height_style == LineHeightStyle::UiLabel, |this| {

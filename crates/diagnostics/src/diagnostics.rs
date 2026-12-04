@@ -389,6 +389,20 @@ impl ProjectDiagnosticsEditor {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
+        if editor::EditorSettings::get_global(cx).lsp_results_location
+            == editor::OpenResultsIn::Picker
+            && let Some(editor) = workspace.active_item_as::<Editor>(cx)
+        {
+            lsp_locations::LspLocationsPicker::open(
+                lsp_locations::LspPickerKind::Diagnostics,
+                editor,
+                workspace,
+                window,
+                cx,
+            );
+            return;
+        }
+
         if let Some(existing) = workspace.item_of_type::<ProjectDiagnosticsEditor>(cx) {
             let is_active = workspace
                 .active_item(cx)

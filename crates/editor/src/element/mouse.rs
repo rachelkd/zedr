@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 use collections::HashMap;
 use feature_flags::{DiffReviewFeatureFlag, FeatureFlagAppExt as _};
 use gpui::{
-    AnyElement, App, AvailableSpace, ClickEvent, Context, DispatchPhase, Element, MouseButton,
-    MouseClickEvent, MouseDownEvent, MouseMoveEvent, MousePressureEvent, MouseUpEvent,
+    AnyElement, App, AvailableSpace, ClickEvent, Context, DispatchPhase, Element, Focusable,
+    MouseButton, MouseClickEvent, MouseDownEvent, MouseMoveEvent, MousePressureEvent, MouseUpEvent,
     ParentElement, Pixels, PressureStage, ScrollDelta, ScrollEvent, Window, anchored, deferred,
     point, px,
 };
@@ -488,6 +488,7 @@ impl EditorElement {
     ) {
         window.on_mouse_event({
             let position_map = layout.position_map.clone();
+            let animated_top = layout.animated_top;
             let editor = self.editor.clone();
             let hitbox = layout.hitbox.clone();
             let mut delta = ScrollDelta::default();
@@ -539,7 +540,11 @@ impl EditorElement {
                                 }
                             };
 
-                            let current_scroll_position = position_map.snapshot.scroll_position();
+                            let mut current_scroll_position =
+                                position_map.snapshot.scroll_position();
+                            if let Some(top) = animated_top {
+                                current_scroll_position.y = top;
+                            }
                             let x = (current_scroll_position.x
                                 * ScrollPixelOffset::from(glyph_width)
                                 - ScrollPixelOffset::from(delta.x * scroll_sensitivity))
@@ -652,6 +657,16 @@ impl EditorElement {
                 cx.stop_propagation();
                 return;
             }
+        }
+
+        if click_count == 1
+            && text_hitbox.is_hovered(window)
+            && Editor::is_cmd_or_ctrl_pressed(&modifiers, cx)
+            && editor.previews_clicked_definition(Editor::is_alt_pressed(&modifiers, cx), cx)
+        {
+            window.focus(&editor.focus_handle(cx), cx);
+            cx.stop_propagation();
+            return;
         }
 
         if EditorSettings::get_global(cx)

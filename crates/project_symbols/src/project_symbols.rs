@@ -105,17 +105,14 @@ impl ProjectSymbolsDelegate {
     }
 }
 
-impl PickerDelegate for ProjectSymbolsDelegate {
-    type ListItem = ListItem;
-
-    fn name() -> &'static str {
-        "project symbols"
-    }
-    fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
-        "Search project symbols...".into()
-    }
-
-    fn confirm(&mut self, secondary: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+impl ProjectSymbolsDelegate {
+    fn open_selected(
+        &mut self,
+        secondary: bool,
+        new_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) {
         if let Some(symbol) = self
             .matches
             .get(self.selected_match_index)
@@ -132,6 +129,20 @@ impl PickerDelegate for ProjectSymbolsDelegate {
                     let position = buffer
                         .read(cx)
                         .clip_point_utf16(symbol.range.start, Bias::Left);
+                    if new_tab {
+                        let range = buffer
+                            .read(cx)
+                            .text_snapshot()
+                            .anchor_range_inside(position..position);
+                        Editor::open_location_in_new_tab(
+                            workspace,
+                            project::Location { buffer, range },
+                            None,
+                            window,
+                            cx,
+                        );
+                        return;
+                    }
                     let pane = if secondary {
                         workspace.adjacent_pane(window, cx)
                     } else {
@@ -172,6 +183,32 @@ impl PickerDelegate for ProjectSymbolsDelegate {
             .detach_and_log_err(cx);
             cx.emit(DismissEvent);
         }
+    }
+}
+
+impl PickerDelegate for ProjectSymbolsDelegate {
+    const SOURCE_NAVIGATION: bool = true;
+
+    type ListItem = ListItem;
+
+    fn name() -> &'static str {
+        "project symbols"
+    }
+    fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
+        "Search project symbols...".into()
+    }
+
+    fn confirm(&mut self, secondary: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        self.open_selected(secondary, false, window, cx);
+    }
+
+    fn open_in_new_tab(
+        &mut self,
+        _preview: &picker::Preview,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) {
+        self.open_selected(false, true, window, cx);
     }
 
     fn dismissed(&mut self, _window: &mut Window, _cx: &mut Context<Picker<Self>>) {}
@@ -444,13 +481,12 @@ mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
         let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
 
-        // Create the project symbols view.
-        let symbols = cx.new_window_entity(|window, cx| {
-            Picker::uniform_list(
-                ProjectSymbolsDelegate::new(workspace.downgrade(), project.clone()),
-                window,
-                cx,
-            )
+        cx.dispatch_action(workspace::ToggleProjectSymbols);
+        cx.run_until_parked();
+        let symbols = workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_modal::<Picker<ProjectSymbolsDelegate>>(cx)
+                .unwrap()
         });
 
         // Spawn multiples updates before the first update completes,
@@ -500,6 +536,20 @@ mod tests {
         cx.run_until_parked();
         symbols.read_with(cx, |symbols, _| {
             assert_eq!(symbols.delegate.matches.len(), 1);
+        });
+        let button = cx
+            .debug_bounds("navigation-new-tab")
+            .expect("visible button");
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(
+                workspace
+                    .active_modal::<Picker<ProjectSymbolsDelegate>>(cx)
+                    .is_none()
+            );
+            assert!(workspace.active_item_as::<Editor>(cx).is_some());
+            assert!(workspace.active_pane().read(cx).preview_item_id().is_none());
         });
     }
 
@@ -611,6 +661,7 @@ mod tests {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             release_channel::init(semver::Version::new(0, 0, 0), cx);
             editor::init(cx);
+            crate::init(cx);
         });
     }
 

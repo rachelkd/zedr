@@ -23,6 +23,12 @@
     },
   },
   {
+    "context": "(Picker && source_navigation) > Editor || (Picker && source_navigation)",
+    "bindings": {
+      "ctrl-alt-t": "picker::OpenInNewTab",
+    },
+  },
+  {
     "context": "FileFinder || (FileFinder > Picker > Editor) || (FileFinder > Picker > menu)",
     "bindings": {
       "ctrl-shift-p": "file_finder::SelectPrevious",

@@ -1,19 +1,18 @@
 use std::ops::Range;
 use std::{cmp, sync::Arc};
 
-use editor::scroll::ScrollOffset;
 use editor::{Anchor, AnchorRangeExt, Editor, scroll::Autoscroll};
-use editor::{MultiBufferOffset, RowHighlightOptions, SelectionEffects};
+use editor::{MultiBufferOffset, SelectionEffects};
 use fuzzy_nucleo::StringMatch;
 use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
-    ParentElement, Point, Rems, Render, Styled, StyledText, Task, WeakEntity, Window, div, rems,
+    ParentElement, Rems, Render, Styled, StyledText, Task, WeakEntity, Window, div, rems,
 };
-use language::{OffsetRangeExt, Outline, OutlineItem, OutlineSearchEntry};
-use picker::{MatchLocation, Picker, PickerDelegate, PreviewUpdate};
+use language::{Outline, OutlineItem, OutlineSearchEntry};
+use picker::{Picker, PickerDelegate, PreviewUpdate};
 use theme::ActiveTheme;
 use ui::{ListItem, ListItemSpacing, prelude::*, utils::buffer_text_style};
-use workspace::{DismissDecision, ModalView};
+use workspace::ModalView;
 
 pub fn init(cx: &mut App) {
     cx.observe_new(OutlineView::register).detach();
@@ -123,18 +122,7 @@ impl Focusable for OutlineView {
 }
 
 impl EventEmitter<DismissEvent> for OutlineView {}
-impl ModalView for OutlineView {
-    fn on_before_dismiss(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> DismissDecision {
-        self.picker.update(cx, |picker, cx| {
-            picker.delegate.restore_active_editor(window, cx)
-        });
-        DismissDecision::Dismiss(true)
-    }
-}
+impl ModalView for OutlineView {}
 
 impl Render for OutlineView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -173,7 +161,7 @@ impl OutlineView {
         cx: &mut Context<Self>,
     ) -> OutlineView {
         let project = editor.read(cx).project().cloned();
-        let delegate = OutlineViewDelegate::new(cx.entity().downgrade(), outline, editor, cx);
+        let delegate = OutlineViewDelegate::new(cx.entity().downgrade(), outline, editor);
         let picker = cx.new(|cx| {
             let picker = if let Some(project) = project {
                 let preview = picker_preview::editor_preview(project, window, cx);
@@ -197,74 +185,58 @@ struct OutlineViewDelegate {
     active_editor: Entity<Editor>,
     outline: Arc<Outline<Anchor>>,
     selected_match_index: usize,
-    prev_scroll_position: Option<Point<ScrollOffset>>,
     matches: Vec<OutlineSearchEntry>,
 }
-
-enum OutlineRowHighlights {}
 
 impl OutlineViewDelegate {
     fn new(
         outline_view: WeakEntity<OutlineView>,
         outline: Outline<Anchor>,
         editor: Entity<Editor>,
-
-        cx: &mut Context<OutlineView>,
     ) -> Self {
         Self {
             outline_view,
             matches: Default::default(),
             selected_match_index: 0,
-            prev_scroll_position: Some(editor.update(cx, |editor, cx| editor.scroll_position(cx))),
             active_editor: editor,
             outline: Arc::new(outline),
         }
     }
 
-    fn restore_active_editor(&mut self, window: &mut Window, cx: &mut App) {
-        self.active_editor.update(cx, |editor, cx| {
-            editor.clear_row_highlights::<OutlineRowHighlights>();
-            if let Some(scroll_position) = self.prev_scroll_position {
-                editor.set_scroll_position(scroll_position, window, cx);
-            }
+    fn selected_location(&self, cx: &App) -> Option<language::Location> {
+        let selected = self.matches.get(self.selected_match_index)?;
+        let item = self.outline.items.get(selected.candidate_id())?;
+        let multibuffer = self.active_editor.read(cx).buffer().read(cx);
+        let (buffer, start) =
+            multibuffer.text_anchor_for_position(item.selection_range.start, cx)?;
+        let (end_buffer, end) =
+            multibuffer.text_anchor_for_position(item.selection_range.end, cx)?;
+        (buffer == end_buffer).then_some(language::Location {
+            buffer,
+            range: start..end,
         })
-    }
-
-    fn set_selected_index(
-        &mut self,
-        ix: usize,
-        navigate: bool,
-
-        cx: &mut Context<Picker<OutlineViewDelegate>>,
-    ) {
-        let Some(selected_match) = self.matches.get(ix) else {
-            self.selected_match_index = self.matches.len();
-            return;
-        };
-
-        self.selected_match_index = ix;
-
-        if navigate {
-            let outline_item = &self.outline.items[selected_match.candidate_id()];
-
-            self.active_editor.update(cx, |active_editor, cx| {
-                active_editor.clear_row_highlights::<OutlineRowHighlights>();
-                active_editor.highlight_rows::<OutlineRowHighlights>(
-                    outline_item.range.start..outline_item.range.end,
-                    |cx| cx.theme().colors().editor_highlighted_line_background,
-                    RowHighlightOptions {
-                        autoscroll: true,
-                        ..Default::default()
-                    },
-                    cx,
-                );
-                active_editor.request_autoscroll(Autoscroll::center(), cx);
-            });
-        }
     }
 }
 
 impl PickerDelegate for OutlineViewDelegate {
+    const SOURCE_NAVIGATION: bool = true;
+
+    fn open_in_new_tab(
+        &mut self,
+        _preview: &picker::Preview,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) {
+        if let Some(location) = self.selected_location(cx)
+            && let Some(workspace) = self.active_editor.read(cx).workspace()
+        {
+            workspace.update(cx, |workspace, cx| {
+                Editor::open_location_in_new_tab(workspace, location, None, window, cx)
+            });
+            self.dismissed(window, cx);
+        }
+    }
+
     type ListItem = ListItem;
 
     fn name() -> &'static str {
@@ -291,32 +263,15 @@ impl PickerDelegate for OutlineViewDelegate {
         &mut self,
         ix: usize,
         _: &mut Window,
-        cx: &mut Context<Picker<OutlineViewDelegate>>,
+        _cx: &mut Context<Picker<OutlineViewDelegate>>,
     ) {
-        self.set_selected_index(ix, true, cx);
+        self.selected_match_index = ix.min(self.matches.len());
     }
 
     fn try_get_preview_data_for_match(&self, cx: &App) -> Option<PreviewUpdate> {
-        let selected_match = self.matches.get(self.selected_match_index)?;
-        let outline_item = self.outline.items.get(selected_match.candidate_id())?;
-        let multi_buffer = self.active_editor.read(cx).buffer().clone();
-        let (buffer, start) = multi_buffer
-            .read(cx)
-            .text_anchor_for_position(outline_item.selection_range.start, cx)?;
-        let (end_buffer, end) = multi_buffer
-            .read(cx)
-            .text_anchor_for_position(outline_item.selection_range.end, cx)?;
-        if buffer != end_buffer {
-            return None;
-        }
-
-        let range = (start..end).to_offset(&buffer.read(cx).text_snapshot());
-        Some(PreviewUpdate::from_buffer(
-            buffer,
-            MatchLocation {
-                anchor_range: start..end,
-                range,
-            },
+        Some(PreviewUpdate::from_location(
+            &self.selected_location(cx)?,
+            cx,
         ))
     }
 
@@ -327,9 +282,6 @@ impl PickerDelegate for OutlineViewDelegate {
         cx: &mut Context<Picker<OutlineViewDelegate>>,
     ) -> Task<()> {
         let is_query_empty = query.is_empty();
-        if is_query_empty {
-            self.restore_active_editor(window, cx);
-        }
 
         let outline = self.outline.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -393,8 +345,7 @@ impl PickerDelegate for OutlineViewDelegate {
                         .unwrap_or(0)
                 };
 
-                this.delegate
-                    .set_selected_index(selected_index, !is_query_empty, cx);
+                this.delegate.selected_match_index = selected_index;
             });
         })
     }
@@ -405,33 +356,26 @@ impl PickerDelegate for OutlineViewDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<OutlineViewDelegate>>,
     ) {
-        self.prev_scroll_position.take();
-        self.set_selected_index(self.selected_match_index, true, cx);
-
-        self.active_editor.update(cx, |active_editor, cx| {
-            let highlight = active_editor
-                .highlighted_rows::<OutlineRowHighlights>(cx)
-                .next();
-            if let Some((rows, _)) = highlight {
-                active_editor.change_selections(
+        if let Some(selected) = self.matches.get(self.selected_match_index) {
+            let start = self.outline.items[selected.candidate_id()].range.start;
+            self.active_editor.update(cx, |editor, cx| {
+                editor.change_selections(
                     SelectionEffects::scroll(Autoscroll::center()).unfold(),
                     window,
                     cx,
-                    |s| s.select_ranges([rows.start..rows.start]),
+                    |s| s.select_ranges([start..start]),
                 );
-                active_editor.clear_row_highlights::<OutlineRowHighlights>();
-                window.focus(&active_editor.focus_handle(cx), cx);
-            }
-        });
+                window.focus(&editor.focus_handle(cx), cx);
+            });
+        }
 
         self.dismissed(window, cx);
     }
 
-    fn dismissed(&mut self, window: &mut Window, cx: &mut Context<Picker<OutlineViewDelegate>>) {
+    fn dismissed(&mut self, _window: &mut Window, cx: &mut Context<Picker<OutlineViewDelegate>>) {
         self.outline_view
             .update(cx, |_, cx| cx.emit(DismissEvent))
             .ok();
-        self.restore_active_editor(window, cx);
     }
 
     fn render_match(
@@ -501,7 +445,7 @@ mod tests {
     use workspace::{AppState, MultiWorkspace, Workspace};
 
     #[gpui::test]
-    async fn test_outline_view_row_highlights(cx: &mut TestAppContext) {
+    async fn test_outline_preview_keeps_the_original_editor_in_place(cx: &mut TestAppContext) {
         init_test(cx);
         let fs = FakeFs::new(cx.executor());
         fs.insert_tree(
@@ -581,8 +525,8 @@ mod tests {
         ensure_outline_view_contents(&outline_view, cx);
         assert_eq!(
             highlighted_display_rows(&editor, cx),
-            vec![3, 4, 5, 6],
-            "Second struct's rows should be highlighted"
+            Vec::<u32>::new(),
+            "Browsing the second struct leaves the source untouched"
         );
         assert_single_caret_at_row(&editor, 1, cx);
 
@@ -590,8 +534,8 @@ mod tests {
         ensure_outline_view_contents(&outline_view, cx);
         assert_eq!(
             highlighted_display_rows(&editor, cx),
-            vec![1],
-            "First struct's row should be highlighted"
+            Vec::<u32>::new(),
+            "Browsing the first struct leaves the source untouched"
         );
         assert_single_caret_at_row(&editor, 1, cx);
 
@@ -616,10 +560,7 @@ mod tests {
         let expected_first_highlighted_row = 3;
         cx.dispatch_action(menu::SelectNext);
         ensure_outline_view_contents(&outline_view, cx);
-        assert_eq!(
-            highlighted_display_rows(&editor, cx),
-            vec![expected_first_highlighted_row, 4, 5, 6]
-        );
+        assert_eq!(highlighted_display_rows(&editor, cx), Vec::<u32>::new());
         assert_single_caret_at_row(&editor, 1, cx);
         cx.dispatch_action(menu::Confirm);
         ensure_outline_view_contents(&outline_view, cx);
@@ -1163,8 +1104,8 @@ mod tests {
         cx.dispatch_action(menu::SelectNext);
         assert_eq!(
             highlighted_display_rows(&editor, cx),
-            vec![1],
-            "Step 2: bar's row should be highlighted after SelectNext"
+            Vec::<u32>::new(),
+            "Browsing LSP symbols leaves the original source untouched"
         );
         assert_single_caret_at_row(&editor, 0, cx);
 

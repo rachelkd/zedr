@@ -160,6 +160,12 @@ impl<D: PickerDelegate> Picker<D> {
         key_context.add("Picker");
         if self.preview.is_some() {
             key_context.add("with_preview");
+            if D::SOURCE_NAVIGATION {
+                key_context.add("source_navigation");
+                if self.preview_layout() != Some(Layout::Hidden) {
+                    key_context.add("source_preview_visible");
+                }
+            }
         }
 
         let menu = v_flex()
@@ -199,6 +205,21 @@ impl<D: PickerDelegate> Picker<D> {
             .on_action(cx.listener(Self::secondary_confirm))
             .on_action(cx.listener(Self::confirm_completion))
             .on_action(cx.listener(Self::confirm_input))
+            .on_action(cx.listener(Self::open_in_new_tab))
+            .on_action(
+                cx.listener(|picker, _: &crate::ScrollPreviewUp, window, cx| {
+                    if let Some(preview) = &picker.preview {
+                        preview.scroll(-0.5, window, cx);
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(|picker, _: &crate::ScrollPreviewDown, window, cx| {
+                    if let Some(preview) = &picker.preview {
+                        preview.scroll(0.5, window, cx);
+                    }
+                }),
+            )
             .on_action(cx.listener(Self::toggle_preview))
             .on_action(cx.listener(Self::set_preview_right))
             .on_action(cx.listener(Self::set_preview_below))

@@ -39,8 +39,9 @@ pub fn open(
 ) {
     let repository = workspace.project().read(cx).active_repository(cx);
     let weak_workspace = workspace.weak_handle();
+    let project = workspace.project().clone();
     workspace.toggle_modal(window, cx, |window, cx| {
-        StashList::new(repository, weak_workspace, rems(34.), window, cx)
+        StashList::new(repository, weak_workspace, project, rems(34.), window, cx)
     })
 }
 
@@ -56,7 +57,7 @@ pub fn create_embedded(
 }
 
 pub struct StashList {
-    width: Rems,
+    embedded_width: Option<Rems>,
     pub picker: Entity<Picker<StashListDelegate>>,
     picker_focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -66,11 +67,12 @@ impl StashList {
     fn new(
         repository: Option<Entity<Repository>>,
         workspace: WeakEntity<Workspace>,
+        project: Entity<project::Project>,
         width: Rems,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut this = Self::new_inner(repository, workspace, width, false, window, cx);
+        let mut this = Self::new_inner(repository, workspace, width, Some(project), window, cx);
         this._subscriptions
             .push(cx.subscribe(&this.picker, |_, _, _, cx| {
                 cx.emit(DismissEvent);
@@ -82,10 +84,11 @@ impl StashList {
         repository: Option<Entity<Repository>>,
         workspace: WeakEntity<Workspace>,
         width: Rems,
-        embedded: bool,
+        project: Option<Entity<project::Project>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let embedded = project.is_none();
         let mut _subscriptions = Vec::new();
         let stash_request = repository
             .clone()
@@ -127,10 +130,15 @@ impl StashList {
         })
         .detach_and_log_err(cx);
 
+        let preview = project.map(|project| picker_preview::editor_preview(project, window, cx));
         let delegate = StashListDelegate::new(repository, workspace, window, cx);
         let picker = cx.new(|cx| {
-            Picker::uniform_list(delegate, window, cx)
-                .initial_width(width)
+            let picker = if let Some(preview) = preview {
+                Picker::uniform_list_with_preview(delegate, preview, window, cx)
+            } else {
+                Picker::uniform_list(delegate, window, cx).initial_width(width)
+            };
+            picker
                 .show_scrollbar(true)
                 .when(embedded, |picker| picker.embedded())
         });
@@ -143,7 +151,7 @@ impl StashList {
         Self {
             picker,
             picker_focus_handle,
-            width,
+            embedded_width: embedded.then_some(width),
             _subscriptions,
         }
     }
@@ -156,7 +164,7 @@ impl StashList {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut this = Self::new_inner(repository, workspace, width, true, window, cx);
+        let mut this = Self::new_inner(repository, workspace, width, None, window, cx);
         this.picker.update(cx, |picker, _| {
             picker.delegate.show_footer = show_footer;
         });
@@ -219,7 +227,7 @@ impl Render for StashList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .key_context("StashList")
-            .w(self.width)
+            .when_some(self.embedded_width, |list, width| list.w(width))
             .on_modifiers_changed(cx.listener(Self::handle_modifiers_changed))
             .on_action(cx.listener(Self::handle_drop_stash))
             .on_action(cx.listener(Self::handle_show_stash))
@@ -344,6 +352,23 @@ impl StashListDelegate {
 }
 
 impl PickerDelegate for StashListDelegate {
+    const SOURCE_NAVIGATION: bool = true;
+    fn try_get_preview_data_for_match(&self, _: &App) -> Option<picker::PreviewUpdate> {
+        Some(crate::source_picker::commit_preview(
+            self.repo.clone()?,
+            self.matches.get(self.selected_index)?.entry.oid,
+        ))
+    }
+    fn open_in_new_tab(
+        &mut self,
+        _: &picker::Preview,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) {
+        self.show_stash_at(self.selected_index, window, cx);
+        cx.emit(DismissEvent);
+    }
+
     type ListItem = ListItem;
 
     fn name() -> &'static str {
@@ -469,6 +494,7 @@ impl PickerDelegate for StashListDelegate {
             Self::format_message(entry_match.entry.index, &entry_match.entry.message);
         let positions = entry_match.positions.clone();
         let stash_label = HighlightedLabel::new(stash_message, positions)
+            .size(LabelSize::Buffer)
             .truncate()
             .into_any_element();
 
@@ -596,7 +622,11 @@ impl PickerDelegate for StashListDelegate {
         Some("No stashes found".into())
     }
 
-    fn render_footer(&self, _: &mut Window, cx: &mut Context<Picker<Self>>) -> Option<AnyElement> {
+    fn render_footer_controls(
+        &self,
+        _: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<AnyElement> {
         if !self.show_footer || self.matches.is_empty() {
             return None;
         }
@@ -605,13 +635,9 @@ impl PickerDelegate for StashListDelegate {
 
         Some(
             h_flex()
-                .w_full()
-                .p_1p5()
                 .gap_0p5()
                 .justify_end()
                 .flex_wrap()
-                .border_t_1()
-                .border_color(cx.theme().colors().border_variant)
                 .child(
                     Button::new("drop-stash", "Drop")
                         .key_binding(
@@ -673,7 +699,7 @@ mod tests {
 
     use super::*;
     use git::{Oid, stash::StashEntry};
-    use gpui::{TestAppContext, VisualTestContext, rems};
+    use gpui::{TestAppContext, VisualTestContext};
     use picker::PickerDelegate;
     use project::{FakeFs, Project};
     use settings::SettingsStore;
@@ -721,11 +747,7 @@ mod tests {
         ];
 
         let stash_list = workspace.update_in(cx, |workspace, window, cx| {
-            let weak_workspace = workspace.weak_handle();
-
-            workspace.toggle_modal(window, cx, move |window, cx| {
-                StashList::new(None, weak_workspace, rems(34.), window, cx)
-            });
+            open(workspace, &zed_actions::git::ViewStash, window, cx);
 
             assert!(workspace.active_modal::<StashList>(cx).is_some());
             workspace.active_modal::<StashList>(cx).unwrap()

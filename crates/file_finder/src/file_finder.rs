@@ -57,6 +57,11 @@ actions!(
     [
         /// Selects the previous item in the file finder.
         SelectPrevious,
+        FindConfigFiles,
+        FindExtensionManifests,
+        FindRecentFiles,
+        FindRecentProjectFiles,
+        FindWorktreeFiles,
         /// Opens the selected file in the editor without dismissing the file finder,
         /// so additional files can be opened in sequence.
         OpenWithoutDismiss
@@ -83,6 +88,60 @@ impl FileFinder {
         _window: Option<&mut Window>,
         _: &mut Context<Workspace>,
     ) {
+        workspace.register_action(|workspace, _: &FindWorktreeFiles, window, cx| {
+            let project = workspace.project().read(cx);
+            let Some((worktree, _)) = project
+                .active_project_directory(cx)
+                .and_then(|root| project.find_worktree(&root, cx))
+            else {
+                return;
+            };
+            let snapshot = worktree.read(cx).snapshot();
+            let root = snapshot.abs_path().to_path_buf();
+            let files = cx.background_spawn(async move {
+                snapshot
+                    .files(false, 0)
+                    .map(|entry| {
+                        (
+                            entry.path.as_unix_str().to_owned(),
+                            root.join(entry.path.as_std_path()),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let rows = cx.spawn(async move |_, _| {
+                Ok(files
+                    .await
+                    .into_iter()
+                    .map(|(label, path)| {
+                        picker_preview::SourceEntry::new(
+                            label,
+                            picker::PreviewUpdate::from_path(path),
+                        )
+                    })
+                    .collect())
+            });
+            picker_preview::browse_task(
+                workspace,
+                "Find a file in the active worktree…",
+                rows,
+                window,
+                cx,
+            );
+        });
+        workspace.register_action(|workspace, _: &FindRecentFiles, window, cx| {
+            Self::recent_files(workspace, false, window, cx)
+        });
+        workspace.register_action(|workspace, _: &FindRecentProjectFiles, window, cx| {
+            Self::recent_files(workspace, true, window, cx)
+        });
+        workspace.register_action(|workspace, _: &FindConfigFiles, window, cx| {
+            Self::config_files(workspace, false, window, cx)
+        });
+        workspace.register_action(|workspace, _: &FindExtensionManifests, window, cx| {
+            Self::config_files(workspace, true, window, cx)
+        });
+
         workspace.register_action(
             |workspace, action: &workspace::ToggleFileFinder, window, cx| {
                 let Some(file_finder) = workspace.active_modal::<Self>(cx) else {
@@ -107,6 +166,95 @@ impl FileFinder {
                 });
             },
         );
+    }
+
+    fn config_files(
+        workspace: &mut Workspace,
+        extensions: bool,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let root = if extensions {
+            paths::extensions_dir().join("installed")
+        } else {
+            paths::config_dir().clone()
+        };
+        let files = cx.background_spawn(async move {
+            let paths = walkdir::WalkDir::new(&root)
+                .max_depth(if extensions { 2 } else { usize::MAX })
+                .sort_by_file_name()
+                .into_iter()
+                .filter_map(Result::ok)
+                .filter(|entry| {
+                    if entry.file_type().is_dir() {
+                        return false;
+                    }
+                    if extensions {
+                        matches!(
+                            entry.file_name().to_str(),
+                            Some("extension.toml" | "extension.json")
+                        )
+                    } else {
+                        entry
+                            .path()
+                            .extension()
+                            .and_then(|s| s.to_str())
+                            .is_some_and(|s| matches!(s, "json" | "jsonc" | "toml" | "scm" | "md"))
+                    }
+                })
+                .map(|entry| {
+                    (
+                        entry
+                            .path()
+                            .strip_prefix(&root)
+                            .unwrap_or(entry.path())
+                            .display()
+                            .to_string(),
+                        entry.into_path(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            paths
+        });
+        let rows = cx.spawn(async move |_, _| {
+            Ok(files
+                .await
+                .into_iter()
+                .map(|(label, path)| {
+                    picker_preview::SourceEntry::new(label, picker::PreviewUpdate::from_path(path))
+                })
+                .collect())
+        });
+        let title = if extensions {
+            "Find an extension manifest…"
+        } else {
+            "Find a Zed configuration file…"
+        };
+        picker_preview::browse_task(workspace, title, rows, window, cx);
+    }
+
+    fn recent_files(
+        workspace: &mut Workspace,
+        current_only: bool,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let project = workspace.project().read(cx);
+        let directory = project.active_project_directory(cx);
+        let rows = workspace
+            .recent_navigation_history_iter(cx)
+            .filter_map(|(path, abs)| {
+                let abs = abs.or_else(|| project.absolute_path(&path, cx))?;
+                if current_only && !directory.as_ref().is_some_and(|root| abs.starts_with(root)) {
+                    return None;
+                }
+                Some(picker_preview::SourceEntry::new(
+                    path.path.as_unix_str().to_owned(),
+                    picker::PreviewUpdate::from_path(abs),
+                ))
+            })
+            .collect();
+        picker_preview::browse(workspace, "Find a recent file…", rows, window, cx);
     }
 
     fn open(
@@ -1711,7 +1859,9 @@ impl FileFinderDelegate {
         }
 
         (
-            HighlightedLabel::new(file_name, file_name_positions).single_line(),
+            HighlightedLabel::new(file_name, file_name_positions)
+                .size(LabelSize::Buffer)
+                .single_line(),
             HighlightedLabel::new(full_path, full_path_positions)
                 .single_line()
                 .size(LabelSize::Small)
@@ -2110,6 +2260,8 @@ fn full_path_budget(
 }
 
 impl PickerDelegate for FileFinderDelegate {
+    const SOURCE_NAVIGATION: bool = true;
+
     type ListItem = ListItem;
 
     fn name() -> &'static str {
@@ -2403,9 +2555,25 @@ impl PickerDelegate for FileFinderDelegate {
                 message.push_plain("?");
                 Some(picker::PreviewUpdate::message(message.build()))
             }
-            _ => Some(picker::PreviewUpdate::from_path(
-                m.abs_path(&self.project, cx)?,
-            )),
+            _ => {
+                let path = m.abs_path(&self.project, cx)?;
+                let query = self.latest_search_query.as_ref();
+                let point = query.and_then(|q| {
+                    let row = q
+                        .line_range
+                        .as_ref()
+                        .map(|r| *r.start())
+                        .or(q.path_position.row)?;
+                    Some(Point::new(
+                        row.saturating_sub(1),
+                        q.path_position.column.unwrap_or(1).saturating_sub(1),
+                    ))
+                });
+                Some(match point {
+                    Some(point) => picker::PreviewUpdate::from_path_at(path, point),
+                    None => picker::PreviewUpdate::from_path(path),
+                })
+            }
         }
     }
 

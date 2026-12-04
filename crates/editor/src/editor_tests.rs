@@ -3863,6 +3863,71 @@ async fn test_move_to_previous_comment_paragraph_skips_current_paragraph(cx: &mu
 }
 
 #[gpui::test]
+async fn test_jump_scroll_paints_navigation_without_moving_the_logical_target(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.set_state(&format!("ˇ{}", "line\n".repeat(300)));
+    let editor = cx.editor.clone();
+    let frame = |cx: &mut EditorTestContext| crate::test::scroll_frame(&editor, cx);
+    assert_eq!(frame(&mut cx), (0., 0.));
+
+    cx.update_editor(|editor, window, cx| {
+        let target = Point::new(200, 0);
+        editor.change_selections(
+            SelectionEffects::scroll(Autoscroll::center()),
+            window,
+            cx,
+            |s| {
+                s.select_ranges([target..target]);
+            },
+        );
+    });
+    let (initial, target) = frame(&mut cx);
+    assert_eq!(initial, 0.);
+    assert!(target > 0.);
+    cx.executor().advance_clock(Duration::from_millis(50));
+    let (moving, logical) = frame(&mut cx);
+    assert!(initial < moving && moving < target);
+    assert_eq!(logical, target);
+    cx.executor().advance_clock(Duration::from_millis(200));
+    let (settled, _) = frame(&mut cx);
+    assert!((settled - target).abs() < 0.1);
+
+    cx.update_editor(|editor, window, cx| {
+        editor.scroll_screen(&ScrollAmount::Page(-0.5), window, cx)
+    });
+    let (painted, page_target) = frame(&mut cx);
+    assert!(painted > page_target);
+    let position = cx.update_editor(|editor, _, _| {
+        editor
+            .last_position_map
+            .as_ref()
+            .unwrap()
+            .text_hitbox
+            .bounds
+            .center()
+    });
+    cx.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Lines(point(0., -1.)),
+        ..Default::default()
+    });
+    let (after_wheel, logical) = frame(&mut cx);
+    assert!(after_wheel > painted);
+    assert!((after_wheel - logical).abs() < 0.1);
+
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.update_editor(|editor, window, cx| {
+        editor.scroll_screen(&ScrollAmount::Page(-0.5), window, cx)
+    });
+    let (painted, logical) = frame(&mut cx);
+    assert!(logical < after_wheel);
+    assert!((painted - logical).abs() < 0.1);
+}
+
+#[gpui::test]
 async fn test_scroll_page_up_page_down(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
     let mut cx = EditorTestContext::new(cx).await;

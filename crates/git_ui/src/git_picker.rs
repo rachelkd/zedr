@@ -527,7 +527,5 @@ pub fn register(workspace: &mut Workspace) {
             open_with_tab(workspace, GitPickerTab::Branches, window, cx);
         },
     );
-    workspace.register_action(|workspace, _: &zed_actions::git::ViewStash, window, cx| {
-        open_with_tab(workspace, GitPickerTab::Stashes, window, cx);
-    });
+    workspace.register_action(crate::stash_picker::open);
 }

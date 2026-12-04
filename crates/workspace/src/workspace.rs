@@ -3344,17 +3344,15 @@ impl Workspace {
                         .upgrade()
                         .and_then(|v| pane.index_for_item(v.as_ref()))
                     {
-                        let prev_active_item_index = pane.active_item_index();
+                        let previous = pane.active_item();
                         pane.nav_history_mut().set_mode(mode);
                         pane.activate_item(index, true, true, window, cx);
                         pane.nav_history_mut().set_mode(NavigationMode::Normal);
 
-                        let mut navigated = prev_active_item_index != pane.active_item_index();
-                        if let Some(data) = entry.data {
-                            navigated |= pane.active_item()?.navigate(data, window, cx);
-                        }
-
-                        if navigated {
+                        if pane
+                            .active_item()?
+                            .navigate_from(previous, entry.data, window, cx)
+                        {
                             break None;
                         }
                     } else {
@@ -3383,9 +3381,9 @@ impl Workspace {
                     .with_context(|| format!("Navigating to {project_path:?}"))
                 {
                     Ok((project_entry_id, build_item)) => {
-                        let prev_active_item_id = pane.update(cx, |pane, _| {
+                        let previous = pane.update(cx, |pane, _| {
                             pane.nav_history_mut().set_mode(mode);
-                            pane.active_item().map(|p| p.item_id())
+                            pane.active_item()
                         })?;
 
                         pane.update_in(cx, |pane, window, cx| {
@@ -3399,20 +3397,17 @@ impl Workspace {
                                 window, cx,
                                 build_item,
                             );
-                            navigated |= Some(item.item_id()) != prev_active_item_id;
                             pane.nav_history_mut().set_mode(NavigationMode::Normal);
-                            if let Some(data) = entry.data {
-                                navigated |= item.navigate(data, window, cx);
-                            }
+                            navigated = item.navigate_from(previous, entry.data, window, cx);
                         })?;
                     }
                     Err(open_by_project_path_e) => {
                         // Fall back to opening by abs path, in case an external file was opened and closed,
                         // and its worktree is now dropped
                         if let Some(abs_path) = abs_path {
-                            let prev_active_item_id = pane.update(cx, |pane, _| {
+                            let previous = pane.update(cx, |pane, _| {
                                 pane.nav_history_mut().set_mode(mode);
-                                pane.active_item().map(|p| p.item_id())
+                                pane.active_item()
                             })?;
                             let open_by_abs_path = workspace.update_in(cx, |workspace, window, cx| {
                                 workspace.open_abs_path(abs_path.clone(), OpenOptions { visible: Some(OpenVisible::None), ..Default::default() }, window, cx)
@@ -3423,11 +3418,8 @@ impl Workspace {
                             {
                                 Ok(item) => {
                                     pane.update_in(cx, |pane, window, cx| {
-                                        navigated |= Some(item.item_id()) != prev_active_item_id;
                                         pane.nav_history_mut().set_mode(NavigationMode::Normal);
-                                        if let Some(data) = entry.data {
-                                            navigated |= item.navigate(data, window, cx);
-                                        }
+                                        navigated = item.navigate_from(previous, entry.data, window, cx);
                                     })?;
                                 }
                                 Err(open_by_abs_path_e) => {
@@ -8413,6 +8405,7 @@ impl Workspace {
     pub fn key_context(&self, cx: &App) -> KeyContext {
         let mut context = KeyContext::new_with_defaults(cx.platform_info().os);
         context.add("Workspace");
+        context.add("Zedr");
         context.set("keyboard_layout", cx.keyboard_layout().name().to_string());
         if let Some(status) = self
             .debugger_provider

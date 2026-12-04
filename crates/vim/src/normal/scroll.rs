@@ -306,6 +306,146 @@ mod test {
     }
 
     #[gpui::test]
+    async fn test_same_file_definition_and_jump_history_animate(cx: &mut gpui::TestAppContext) {
+        use editor::{
+            Editor,
+            test::{editor_lsp_test_context::EditorLspTestContext, scroll_frame},
+        };
+        use std::time::Duration;
+
+        VimTestContext::init(cx);
+        cx.update(lsp_locations::init);
+        let lsp = EditorLspTestContext::new_rust(
+            lsp::ServerCapabilities {
+                definition_provider: Some(lsp::OneOf::Left(true)),
+                ..Default::default()
+            },
+            cx,
+        )
+        .await;
+        let mut cx = VimTestContext::new_with_lsp(lsp, true);
+        cx.set_state(
+            &format!(
+                "fn main() {{ ˇfoo(); }}\n{}fn foo() {{}}",
+                "// line\n".repeat(159)
+            ),
+            Mode::Normal,
+        );
+        cx.lsp
+            .set_request_handler::<lsp::request::GotoDefinition, _, _>(async |params, _| {
+                Ok(Some(lsp::GotoDefinitionResponse::Scalar(lsp::Location {
+                    uri: params.text_document_position_params.text_document.uri,
+                    range: lsp::Range::new(lsp::Position::new(160, 3), lsp::Position::new(160, 6)),
+                })))
+            });
+        let origin = cx.editor.clone();
+        let mut tab = origin.clone();
+        for (keys, row, in_origin_tab) in [
+            ("g d", 160, false),
+            ("ctrl-o", 0, true),
+            ("ctrl-i", 160, false),
+            ("g g", 0, false),
+            ("ctrl-o", 160, false),
+            ("ctrl-i", 0, false),
+        ] {
+            let (before, _) = scroll_frame(&tab, &mut cx);
+            cx.simulate_keystrokes(keys);
+            tab = cx.workspace(|workspace, _, cx| workspace.active_item_as::<Editor>(cx).unwrap());
+            assert_eq!(
+                tab == origin,
+                in_origin_tab,
+                "{keys} selected the wrong tab"
+            );
+            cx.update(|_, cx| {
+                tab.update(cx, |editor, cx| {
+                    let snapshot = editor.display_snapshot(cx);
+                    assert_eq!(editor.selections.newest::<Point>(&snapshot).head().row, row);
+                })
+            });
+            let (first, target) = scroll_frame(&tab, &mut cx);
+            assert!((before - target).abs() > 1.);
+            assert!(
+                (first - before).abs() < 0.1,
+                "{keys} jumped from {before} to {first}"
+            );
+            cx.executor().advance_clock(Duration::from_millis(50));
+            let (moving, _) = scroll_frame(&tab, &mut cx);
+            assert!(before.min(target) < moving && moving < before.max(target));
+            cx.executor().advance_clock(Duration::from_millis(200));
+            assert!((scroll_frame(&tab, &mut cx).0 - target).abs() < 0.1);
+        }
+    }
+
+    #[gpui::test]
+    async fn test_half_page_scroll_animates_across_multibuffer_excerpts(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use editor::{Editor, MultibufferSelectionMode, test::scroll_frame};
+        use language::Buffer;
+        use std::time::Duration;
+
+        let mut cx = VimTestContext::new(cx, true).await;
+        let (editor, first, second) = cx.workspace(|workspace, window, cx| {
+            let first = cx.new(|cx| Buffer::local("first\n", cx));
+            let second = cx.new(|cx| Buffer::local("second\n".repeat(200), cx));
+            let locations = [
+                (first.clone(), vec![Point::zero()..Point::new(0, 5)]),
+                (second.clone(), vec![Point::zero()..Point::new(199, 6)]),
+            ];
+            let (editor, _) = Editor::open_locations_in_multibuffer(
+                workspace,
+                locations.into(),
+                "References".to_string(),
+                false,
+                false,
+                MultibufferSelectionMode::First,
+                window,
+                cx,
+            )
+            .unwrap();
+            (
+                editor,
+                first.read(cx).remote_id(),
+                second.read(cx).remote_id(),
+            )
+        });
+        cx.run_until_parked();
+        let cursor_buffer = |cx: &mut VimTestContext| {
+            cx.update(|_, cx| {
+                editor
+                    .read(cx)
+                    .selections
+                    .newest_anchor()
+                    .head()
+                    .buffer_id()
+                    .unwrap()
+            })
+        };
+        let (start, _) = scroll_frame(&editor, &mut cx);
+        assert_eq!(cursor_buffer(&mut cx), first);
+        for (keys, buffer) in [("ctrl-d", second), ("ctrl-u", first)] {
+            let (before, _) = scroll_frame(&editor, &mut cx);
+            cx.simulate_keystrokes(keys);
+            let (painted, target) = scroll_frame(&editor, &mut cx);
+            assert!(
+                (before - target).abs() > 1.,
+                "{keys} should move the viewport"
+            );
+            assert!(
+                (painted - before).abs() < 0.1,
+                "{keys} jumped from {before} to {painted}"
+            );
+            cx.executor().advance_clock(Duration::from_millis(20));
+            let (midway, _) = scroll_frame(&editor, &mut cx);
+            assert!(before.min(target) < midway && midway < before.max(target));
+            cx.executor().advance_clock(Duration::from_millis(200));
+            assert!((scroll_frame(&editor, &mut cx).0 - target).abs() < 0.1);
+            assert_eq!(cursor_buffer(&mut cx), buffer);
+        }
+        assert!((scroll_frame(&editor, &mut cx).0 - start).abs() < 0.1);
+    }
+
+    #[gpui::test]
     async fn test_scroll(cx: &mut gpui::TestAppContext) {
         let mut cx = VimTestContext::new(cx, true).await;
 
