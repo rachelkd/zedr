@@ -91,18 +91,12 @@ fn view_release_notes_locally(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let release_channel = ReleaseChannel::global(cx);
-
-    if matches!(
-        release_channel,
-        ReleaseChannel::Nightly | ReleaseChannel::Dev
-    ) {
-        if let Some(url) = release_notes_url(cx) {
-            cx.open_url(&url);
-        }
+    if let Some(url) = auto_update::external_release_notes_url(cx) {
+        cx.open_url(&url);
         return;
     }
 
+    let release_channel = ReleaseChannel::global(cx);
     let version = AppVersion::global(cx).to_string();
 
     let client = client::Client::global(cx).http_client();

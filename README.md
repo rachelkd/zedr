@@ -31,7 +31,9 @@ Project bookmarks use the same source preview. The result-location lists show ma
 
 ## Install and update
 
-Quit the running Zed app with **⌘Q**, open `Zedr-arm64.dmg`, and drag **Zedr** into Applications. To upgrade, replace the installed Zedr app with the one from the newer DMG.
+For the first install, or to upgrade a build that asks you to download a DMG manually, quit Zed with **⌘Q** and drag **Zedr** into Applications from the [latest Zedr disk image](https://github.com/rachelkd/zedr/releases/latest/download/Zedr-arm64.dmg).
+
+After that, Zedr checks the fork’s latest release on startup and hourly when `auto_update` is enabled. Choose **Check for Updates** to check manually, then **Restart to Update** when the download is ready. This includes Zedr fixes between upstream releases.
 
 Zedr uses the same `~/.config/zed` settings, keybindings, and themes as stock Zed. Both use the extensions and saved workspaces in `~/Library/Application Support/Zed`, including the stable database at `db/0-stable/db.sqlite`. Run one stable app at a time. When switching between them, matching upstream versions avoids issues with database migrations. The stock CLI can open a project in Zedr with `zed --zed /Applications/Zedr.app .`.
 
@@ -47,11 +49,11 @@ cd zedr
 git remote add upstream git@github.com-personal:zed-industries/zed.git
 ```
 
-Run `./script/build-macos` on Apple Silicon with the macOS 26 or newer SDK, Rustup, CMake and Node.js. It tests the editor and navigation pickers, builds the app, and verifies its ad hoc signature and disk image. The app is in `target/aarch64-apple-darwin/release/dmg/Zedr.app` and the installer is `.build/Zedr-arm64.dmg`.
+Run `./script/build-macos` on Apple Silicon with the macOS 26 or newer SDK, Rustup, CMake and Node.js. It tests the editor, navigation pickers and updater, builds the app, and verifies its bundle identity, ad hoc signature and disk image. The app is in `target/aarch64-apple-darwin/release/dmg/Zedr.app` and the installer is `.build/Zedr-arm64.dmg`.
 
 ## Release updates
 
-The fork's release branch is `zedr`. After its first push, make it the GitHub default branch and enable Actions for scheduled releases. The [Zedr release workflow](.github/workflows/zedr-release.yml) checks the latest upstream stable tag daily, on pushes to `zedr`, and on manual dispatch. It merges upstream into a candidate, builds and tests that commit, then fast-forwards `zedr` and publishes its DMG, matching source and SHA-256 checksums. A merge conflict, failed check or concurrent branch update stops publication. If upstream changes workflow files, a repository secret named `ZEDR_RELEASE_TOKEN` can supply a fine-grained token for this fork with Contents and Workflows write access.
+The fork's release branch is `zedr`. The [Zedr release workflow](.github/workflows/zedr-release.yml) checks the latest upstream stable tag daily at 08:17 UTC, on pushes to `zedr`, and on manual dispatch. It merges upstream into a candidate, builds and tests that commit, then fast-forwards `zedr` and publishes its DMG, matching source and SHA-256 checksums. A merge conflict, failed check or concurrent branch update stops publication. If upstream changes workflow files, a repository secret named `ZEDR_RELEASE_TOKEN` can supply a fine-grained token for this fork with Contents and Workflows write access.
 
 ---
 

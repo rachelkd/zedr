@@ -1,3 +1,5 @@
+mod zedr;
+
 use anyhow::{Context as _, Result};
 use client::Client;
 use db::kvp::KeyValueStore;
@@ -12,6 +14,7 @@ use release_channel::{AppCommitSha, ReleaseChannel};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use settings::{RegisterSetting, Settings, SettingsStore};
+use sha2::{Digest as _, Sha256};
 use smol::fs::File;
 use smol::{
     fs,
@@ -32,7 +35,11 @@ use std::{
 use util::command::new_command;
 use workspace::Workspace;
 
-const SHOULD_SHOW_UPDATE_NOTIFICATION_KEY: &str = "auto-updater-should-show-updated-notification";
+const SHOULD_SHOW_UPDATE_NOTIFICATION_KEY: &str = if zedr::REPOSITORY.is_some() {
+    "zedr-auto-updater-should-show-updated-notification"
+} else {
+    "auto-updater-should-show-updated-notification"
+};
 
 #[derive(Debug)]
 struct MissingDependencyError(String);
@@ -193,6 +200,8 @@ pub struct AutoUpdater {
 pub struct ReleaseAsset {
     pub version: String,
     pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 
 struct MacOsUnmounter<'a> {
@@ -342,25 +351,44 @@ pub fn check(_: &Check, window: &mut Window, cx: &mut App) {
     }
 }
 
-pub fn release_notes_url(cx: &mut App) -> Option<String> {
-    let release_channel = ReleaseChannel::try_global(cx)?;
-    let url = match release_channel {
-        ReleaseChannel::Stable | ReleaseChannel::Preview => {
-            let auto_updater = AutoUpdater::get(cx)?;
-            let auto_updater = auto_updater.read(cx);
-            let mut current_version = auto_updater.current_version.clone();
-            current_version.pre = semver::Prerelease::EMPTY;
-            current_version.build = semver::BuildMetadata::EMPTY;
-            let release_channel = release_channel.dev_name();
-            let path = format!("/releases/{release_channel}/{current_version}");
-            auto_updater.client.http_client().build_url(&path)
-        }
+pub fn external_release_notes_url(cx: &App) -> Option<String> {
+    if let Some(repository) = zedr::REPOSITORY {
+        let releases = format!("https://github.com/{repository}/releases");
+        let version = release_channel::AppVersion::global(cx);
+        let Some(sha) = AppCommitSha::try_global(cx) else {
+            return Some(releases);
+        };
+        let sha = sha.full();
+        let Some(short) = sha.get(..12) else {
+            return Some(releases);
+        };
+        let tag = format!(
+            "v{}.{}.{}-zedr.{short}",
+            version.major, version.minor, version.patch
+        );
+        return Some(format!("{releases}/tag/{tag}"));
+    }
+    match ReleaseChannel::try_global(cx)? {
         ReleaseChannel::Nightly => {
-            "https://github.com/zed-industries/zed/commits/nightly/".to_string()
+            Some("https://github.com/zed-industries/zed/commits/nightly/".into())
         }
-        ReleaseChannel::Dev => "https://github.com/zed-industries/zed/commits/main/".to_string(),
-    };
-    Some(url)
+        ReleaseChannel::Dev => Some("https://github.com/zed-industries/zed/commits/main/".into()),
+        _ => None,
+    }
+}
+
+pub fn release_notes_url(cx: &mut App) -> Option<String> {
+    if let Some(url) = external_release_notes_url(cx) {
+        return Some(url);
+    }
+    let release_channel = ReleaseChannel::try_global(cx)?.dev_name();
+    let auto_updater = AutoUpdater::get(cx)?;
+    let auto_updater = auto_updater.read(cx);
+    let mut current_version = auto_updater.current_version.clone();
+    current_version.pre = semver::Prerelease::EMPTY;
+    current_version.build = semver::BuildMetadata::EMPTY;
+    let path = format!("/releases/{release_channel}/{current_version}");
+    Some(auto_updater.client.http_client().build_url(&path))
 }
 
 pub fn view_release_notes(_: &ViewReleaseNotes, cx: &mut App) -> Option<()> {
@@ -534,7 +562,7 @@ impl AutoUpdater {
         cx.notify();
 
         self.pending_poll = Some(cx.spawn(async move |this, cx| {
-            let result = Self::update(this.upgrade()?, cx).await;
+            let result = Self::update(this.upgrade()?, zedr::REPOSITORY, cx).await;
             this.update(cx, |this, cx| {
                 this.pending_poll = None;
                 if let Err(error) = result {
@@ -737,7 +765,7 @@ impl AutoUpdater {
         })
     }
 
-    async fn update(this: Entity<Self>, cx: &mut AsyncApp) -> Result<()> {
+    async fn update(this: Entity<Self>, repository: Option<&str>, cx: &mut AsyncApp) -> Result<()> {
         let (client, installed_version, previous_status, release_channel) =
             this.read_with(cx, |this, cx| {
                 (
@@ -748,7 +776,12 @@ impl AutoUpdater {
                 )
             });
 
-        Self::check_dependencies()?;
+        if repository.is_some() && matches!(previous_status, AutoUpdateStatus::Updated { .. }) {
+            return Ok(());
+        }
+        if repository.is_none() {
+            Self::check_dependencies()?;
+        }
 
         this.update(cx, |this, cx| {
             this.status = AutoUpdateStatus::Checking;
@@ -756,19 +789,29 @@ impl AutoUpdater {
             cx.notify();
         });
 
-        let fetched_release_data =
-            Self::get_release_asset(&this, release_channel, None, "zed", OS, ARCH, cx).await?;
-        let fetched_version = fetched_release_data.clone().version;
-        let app_commit_sha = Ok(cx.update(|cx| AppCommitSha::try_global(cx).map(|sha| sha.full())));
-        let newer_version = Self::check_if_fetched_version_is_newer(
-            release_channel,
-            app_commit_sha,
-            installed_version,
-            fetched_version,
-            previous_status.clone(),
-        )?;
+        let app_commit_sha = cx.update(|cx| AppCommitSha::try_global(cx).map(|sha| sha.full()));
+        let update = if let Some(repository) = repository {
+            zedr::available_update(
+                repository,
+                client.as_ref(),
+                &installed_version,
+                app_commit_sha.as_deref(),
+            )
+            .await?
+        } else {
+            let asset =
+                Self::get_release_asset(&this, release_channel, None, "zed", OS, ARCH, cx).await?;
+            Self::check_if_fetched_version_is_newer(
+                release_channel,
+                Ok(app_commit_sha),
+                installed_version,
+                asset.version.clone(),
+                previous_status.clone(),
+            )?
+            .map(|version| (version, asset))
+        };
 
-        let Some(newer_version) = newer_version else {
+        let Some((newer_version, fetched_release_data)) = update else {
             this.update(cx, |this, cx| {
                 this.status = match previous_status {
                     AutoUpdateStatus::Updated { .. } => previous_status,
@@ -946,6 +989,8 @@ impl AutoUpdater {
                     &target_path,
                     running_app_path,
                     &background_executor,
+                    #[cfg(target_os = "macos")]
+                    zedr::REPOSITORY.is_some(),
                 )
                 .await
             }
@@ -1095,6 +1140,7 @@ async fn download_release(
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|total_bytes| *total_bytes > 0);
 
+    let mut hasher = release.sha256.as_ref().map(|_| Sha256::new());
     let mut downloaded_bytes: u64 = 0;
     let mut last_reported_percent: Option<u8> = None;
     let mut buffer = [0u8; 8192];
@@ -1105,6 +1151,9 @@ async fn download_release(
             break;
         }
         target_file.write_all(&buffer[..bytes_read]).await?;
+        if let Some(hasher) = &mut hasher {
+            hasher.update(&buffer[..bytes_read]);
+        }
         downloaded_bytes += bytes_read as u64;
 
         if let Some(total_bytes) = total_bytes {
@@ -1118,6 +1167,12 @@ async fn download_release(
         }
     }
     target_file.flush().await?;
+    if let Some((hasher, expected)) = hasher.zip(release.sha256) {
+        anyhow::ensure!(
+            format!("{:x}", hasher.finalize()).eq_ignore_ascii_case(&expected),
+            "Update download failed SHA-256 verification"
+        );
+    }
     if total_bytes.is_some() && last_reported_percent != Some(100) {
         on_progress(Some(1.0));
     }
@@ -1199,6 +1254,7 @@ async fn install_release_macos(
     downloaded_dmg: &Path,
     running_app_path: PathBuf,
     background_executor: &BackgroundExecutor,
+    #[cfg(target_os = "macos")] is_zedr: bool,
 ) -> Result<Option<PathBuf>> {
     let running_app_filename = running_app_path
         .file_name()
@@ -1228,6 +1284,13 @@ async fn install_release_macos(
         mount_path: mount_path.clone(),
         background_executor,
     };
+
+    #[cfg(target_os = "macos")]
+    if is_zedr {
+        let result = zedr::install_bundle(&mount_path.join("Zedr.app"), &running_app_path).await;
+        unmounter.unmount().await;
+        return result.map(|()| Some(running_app_path));
+    }
 
     let mut cmd = new_command("rsync");
     cmd.args(["-av", "--delete", "--exclude", "Icon?"])
@@ -1536,6 +1599,7 @@ mod tests {
         let release = ReleaseAsset {
             version: "1.0.0".to_string(),
             url: "https://test.example/download".to_string(),
+            sha256: None,
         };
 
         let reported = Rc::new(std::cell::RefCell::new(Vec::<f32>::new()));
@@ -1596,6 +1660,7 @@ mod tests {
         let release = ReleaseAsset {
             version: "1.0.0".to_string(),
             url: "https://test.example/download".to_string(),
+            sha256: None,
         };
 
         let reported = Rc::new(std::cell::RefCell::new(Vec::<Option<f32>>::new()));

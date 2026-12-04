@@ -100,6 +100,9 @@ if [[ "$target_triple" = "x86_64-apple-darwin" ]]; then
     arch_suffix="x86_64"
 elif [[ "$target_triple" = "aarch64-apple-darwin" ]]; then
     arch_suffix="aarch64"
+    if [[ "$channel" == stable ]]; then
+        export ZEDR_UPDATE_REPOSITORY=rachelkd/zedr
+    fi
 else
     echo "Unsupported architecture $target_triple"
     exit 1
