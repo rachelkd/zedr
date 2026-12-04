@@ -503,7 +503,7 @@ impl LspLocationsPicker {
         if kind == LspPickerKind::Definition
             && let [definition] = matches.as_slice()
         {
-            Editor::open_location_in_new_tab(workspace, definition.location(), origin, window, cx);
+            Editor::open_location_in_tab(workspace, definition.location(), origin, window, cx);
             return;
         }
         let project = workspace.project().clone();
@@ -802,7 +802,7 @@ impl PickerDelegate for LspLocationsDelegate {
                     cx,
                 );
             } else {
-                Editor::open_location_in_new_tab(
+                Editor::open_location_in_tab(
                     workspace,
                     selected.location(),
                     self.origin.clone(),
@@ -1255,22 +1255,15 @@ mod tests {
         assert!(active_picker(&mut cx).is_none());
         let origin = cx.editor.clone();
         cx.update_workspace(|workspace, _, cx| {
-            assert_eq!(workspace.active_pane().read(cx).items_len(), 2);
-            let active = workspace
-                .active_item_as::<Editor>(cx)
-                .expect("definition tab");
-            assert_ne!(active, origin);
-            assert_eq!(
-                active.read(cx).buffer().read(cx).as_singleton(),
-                origin.read(cx).buffer().read(cx).as_singleton()
-            );
+            assert_eq!(workspace.active_item_as::<Editor>(cx), Some(origin));
+            assert_eq!(workspace.active_pane().read(cx).items_len(), 1);
             assert!(workspace.active_pane().read(cx).preview_item_id().is_none());
         });
-        cx.assert_editor_state(SOURCE);
+        cx.assert_editor_state(&SOURCE.replace('ˇ', "").replace("main", "«mainˇ»"));
     }
 
     #[gpui::test]
-    async fn test_single_definition_opens_a_regular_tab_and_preserves_the_tag_origin(
+    async fn test_single_definition_reuses_the_current_tab_and_preserves_the_tag_origin(
         cx: &mut TestAppContext,
     ) {
         cx.update(crate::init);
@@ -1295,17 +1288,11 @@ mod tests {
         assert!(active_picker(&mut cx).is_none());
         cx.update_workspace(|workspace, _, cx| {
             let pane = workspace.active_pane().read(cx);
-            assert_eq!(pane.items_len(), 2);
+            assert_eq!(pane.items_len(), 1);
             assert!(pane.preview_item_id().is_none());
-            let target = workspace
-                .active_item_as::<Editor>(cx)
-                .expect("definition tab");
-            assert_ne!(target, origin);
+            let target = workspace.active_item_as::<Editor>(cx).unwrap();
+            assert_eq!(target, origin);
             target.update(cx, |target, cx| {
-                assert_eq!(
-                    target.buffer().read(cx).as_singleton(),
-                    origin.read(cx).buffer().read(cx).as_singleton()
-                );
                 let snapshot = target.display_snapshot(cx);
                 assert_eq!(
                     target.selections.newest::<Point>(&snapshot).range(),
@@ -1318,6 +1305,93 @@ mod tests {
             assert_eq!(workspace.active_item_as::<Editor>(cx), Some(origin))
         });
         cx.assert_editor_state(SOURCE);
+    }
+
+    #[gpui::test]
+    async fn test_picker_focuses_open_definition_in_its_tab_and_pane(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let mut cx = rust_cx(
+            lsp::ServerCapabilities {
+                definition_provider: Some(lsp::OneOf::Left(true)),
+                references_provider: Some(lsp::OneOf::Left(true)),
+                ..Default::default()
+            },
+            cx,
+        )
+        .await;
+        cx.set_state(SOURCE);
+        let path = EditorLspTestContext::root_path().join("definitions.txt");
+        let fs = cx.update_workspace(|workspace, _, cx| workspace.project().read(cx).fs().clone());
+        fs.as_fake()
+            .insert_file(&path, b"abc\nabc\n".to_vec())
+            .await;
+        let uri = lsp::Uri::from_file_path(path).unwrap();
+        let definition = references(uri.clone(), &[(1, 0, 3)]);
+        cx.lsp
+            .set_request_handler::<lsp::request::GotoDefinition, _, _>(move |_, _| {
+                std::future::ready(Ok(Some(lsp::GotoDefinitionResponse::Array(
+                    definition.clone(),
+                ))))
+            });
+        let locations = references(uri, &[(0, 0, 3), (1, 0, 3)]);
+        cx.lsp
+            .set_request_handler::<lsp::request::References, _, _>(move |_, _| {
+                std::future::ready(Ok(Some(locations.clone())))
+            });
+
+        let origin = cx.editor.clone();
+        cx.dispatch_action(GoToDefinition::default());
+        let (target, left) = cx.update_workspace(|workspace, _, cx| {
+            let pane = workspace.active_pane();
+            let target = workspace.active_item_as::<Editor>(cx).unwrap();
+            assert_ne!(target, origin);
+            assert_eq!(pane.read(cx).items_len(), 2);
+            assert!(pane.read(cx).preview_item_id().is_none());
+            (target, pane.clone())
+        });
+        cx.update_workspace(|workspace, window, cx| {
+            workspace.activate_item(&origin, true, true, window, cx);
+        });
+        cx.dispatch_action(GoToDefinition::default());
+        cx.update_workspace(|workspace, _, cx| {
+            assert_eq!(workspace.active_item_as::<Editor>(cx), Some(target.clone()));
+            assert_eq!(left.read(cx).items_len(), 2);
+        });
+
+        let right = cx.update_workspace(|workspace, window, cx| {
+            let right =
+                workspace.split_pane(left.clone(), workspace::SplitDirection::Right, window, cx);
+            workspace::move_item(&left, &right, target.entity_id(), 0, true, window, cx);
+            right
+        });
+        for references in [false, true] {
+            cx.update_workspace(|workspace, window, cx| {
+                workspace.activate_item(&origin, true, true, window, cx);
+            });
+            cx.run_until_parked();
+            if references {
+                cx.dispatch_action(FindAllReferences::default());
+                assert!(active_picker(&mut cx).is_some());
+                cx.dispatch_action(menu::Confirm);
+            } else {
+                cx.dispatch_action(GoToDefinition::default());
+            }
+            assert!(active_picker(&mut cx).is_none());
+            cx.update_workspace(|workspace, _, cx| {
+                assert_eq!(workspace.active_pane(), &right);
+                assert_eq!(workspace.active_item_as::<Editor>(cx), Some(target.clone()));
+                assert_eq!(left.read(cx).items_len(), 1);
+                assert_eq!(right.read(cx).items_len(), 1);
+                target.update(cx, |editor, cx| {
+                    let snapshot = editor.display_snapshot(cx);
+                    let row = if references { 0 } else { 1 };
+                    assert_eq!(
+                        editor.selections.newest::<Point>(&snapshot).range(),
+                        Point::new(row, 0)..Point::new(row, 3)
+                    );
+                });
+            });
+        }
     }
 
     #[gpui::test]
@@ -1487,12 +1561,14 @@ mod tests {
         for count in [1, 0, 2] {
             let targets = vec![(2, 14, 17); count];
             let (mut cx, requests) = cmd_click_request(cx, true, &targets).await;
-            cx.assert_editor_state(SOURCE);
+            if count > 0 {
+                cx.assert_editor_state(&SOURCE.replace('ˇ', "").replace("= abc", "= «abcˇ»"));
+            } else {
+                cx.assert_editor_state(SOURCE);
+            }
             assert!(active_picker(&mut cx).is_none());
-            cx.update_workspace(|workspace, _, cx| {
-                assert_eq!(workspace.items(cx).count(), if count > 0 { 2 } else { 1 })
-            });
-            // With the modifier held, the newly opened editor can also request a hover.
+            cx.update_workspace(|workspace, _, cx| assert_eq!(workspace.items(cx).count(), 1));
+            // Holding the modifier can request a hover again after a successful jump.
             let allowed = if count == 0 { 2..=2 } else { 2..=3 };
             assert!(allowed.contains(&requests.load(Ordering::SeqCst)));
             cx.update(|window, _| window.remove_window());

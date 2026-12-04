@@ -338,24 +338,25 @@ mod test {
                     range: lsp::Range::new(lsp::Position::new(160, 3), lsp::Position::new(160, 6)),
                 })))
             });
-        let origin = cx.editor.clone();
-        let mut tab = origin.clone();
-        for (keys, row, in_origin_tab) in [
-            ("g d", 160, false),
-            ("ctrl-o", 0, true),
-            ("ctrl-i", 160, false),
-            ("g g", 0, false),
-            ("ctrl-o", 160, false),
-            ("ctrl-i", 0, false),
+        let tab = cx.editor.clone();
+        for (keys, row) in [
+            ("g d", 160),
+            ("ctrl-o", 0),
+            ("ctrl-i", 160),
+            ("g g", 0),
+            ("ctrl-o", 160),
+            ("ctrl-i", 0),
         ] {
             let (before, _) = scroll_frame(&tab, &mut cx);
             cx.simulate_keystrokes(keys);
-            tab = cx.workspace(|workspace, _, cx| workspace.active_item_as::<Editor>(cx).unwrap());
-            assert_eq!(
-                tab == origin,
-                in_origin_tab,
-                "{keys} selected the wrong tab"
-            );
+            cx.workspace(|workspace, _, cx| {
+                assert_eq!(
+                    workspace.active_item_as::<Editor>(cx),
+                    Some(tab.clone()),
+                    "{keys}"
+                );
+                assert_eq!(workspace.items(cx).count(), 1, "{keys} created a tab");
+            });
             cx.update(|_, cx| {
                 tab.update(cx, |editor, cx| {
                     let snapshot = editor.display_snapshot(cx);

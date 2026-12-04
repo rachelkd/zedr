@@ -511,6 +511,10 @@ impl Delegate {
             return;
         };
         let open_task = workspace.update(cx, |workspace, cx| {
+            let pane = pane.map_or(
+                workspace::OpenInPane::Existing,
+                workspace::OpenInPane::Specific,
+            );
             workspace.open_path_preview(path, pane, focus, false, true, window, cx)
         });
         cx.spawn_in(window, async move |_, cx| {

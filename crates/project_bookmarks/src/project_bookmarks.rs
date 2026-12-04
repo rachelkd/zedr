@@ -224,7 +224,7 @@ impl PickerDelegate for ProjectBookmarksDelegate {
 
         let editor = workspace.update(cx, |workspace, cx| {
             workspace.open_project_item::<editor::Editor>(
-                None,
+                workspace::OpenInPane::Existing,
                 selected_bookmark.buffer.clone(),
                 true,
                 true,

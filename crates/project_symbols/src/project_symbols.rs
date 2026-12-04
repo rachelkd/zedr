@@ -1,4 +1,4 @@
-use editor::{Bias, Editor, SelectionEffects, scroll::Autoscroll, styled_runs_for_code_label};
+use editor::{Bias, Editor, styled_runs_for_code_label};
 use fuzzy::{StringMatch, StringMatchCandidate};
 use gpui::{
     App, Context, DismissEvent, Entity, HighlightStyle, ParentElement, StyledText, Task, TaskExt,
@@ -121,61 +121,24 @@ impl ProjectSymbolsDelegate {
             let buffer = self.project.update(cx, |project, cx| {
                 project.open_buffer_for_symbol(&symbol, cx)
             });
-            let symbol = symbol.clone();
             let workspace = self.workspace.clone();
             cx.spawn_in(window, async move |_, cx| {
                 let buffer = buffer.await?;
                 workspace.update_in(cx, |workspace, window, cx| {
-                    let position = buffer
-                        .read(cx)
-                        .clip_point_utf16(symbol.range.start, Bias::Left);
-                    if new_tab {
-                        let range = buffer
-                            .read(cx)
-                            .text_snapshot()
-                            .anchor_range_inside(position..position);
-                        Editor::open_location_in_new_tab(
-                            workspace,
-                            project::Location { buffer, range },
-                            None,
-                            window,
-                            cx,
-                        );
-                        return;
-                    }
-                    let pane = if secondary {
-                        workspace.adjacent_pane(window, cx)
-                    } else {
-                        workspace.active_pane().clone()
-                    };
-
-                    let editor = workspace.open_project_item::<Editor>(
-                        secondary.then_some(pane),
-                        buffer,
-                        true,
-                        true,
-                        true,
-                        true,
-                        window,
-                        cx,
+                    let text = buffer.read(cx);
+                    let position = text.point_utf16_to_point(
+                        text.clip_point_utf16(symbol.range.start, Bias::Left),
                     );
-
+                    let pane = if secondary {
+                        workspace::OpenInPane::Specific(workspace.adjacent_pane(window, cx))
+                    } else {
+                        workspace::OpenInPane::Existing
+                    };
+                    let editor = workspace.open_project_item::<Editor>(
+                        pane, buffer, true, true, true, !new_tab, window, cx,
+                    );
                     editor.update(cx, |editor, cx| {
-                        let multibuffer_snapshot = editor.buffer().read(cx).snapshot(cx);
-                        let Some(buffer_snapshot) = multibuffer_snapshot.as_singleton() else {
-                            return;
-                        };
-                        let text_anchor = buffer_snapshot.anchor_before(position);
-                        let Some(anchor) = multibuffer_snapshot.anchor_in_buffer(text_anchor)
-                        else {
-                            return;
-                        };
-                        editor.change_selections(
-                            SelectionEffects::scroll(Autoscroll::center()).unfold(),
-                            window,
-                            cx,
-                            |s| s.select_ranges([anchor..anchor]),
-                        );
+                        editor.go_to_singleton_buffer_point(position, window, cx);
                     });
                 })?;
                 anyhow::Ok(())

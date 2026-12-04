@@ -2104,7 +2104,7 @@ impl FileFinderDelegate {
                 } else {
                     workspace.open_path_preview(
                         project_path,
-                        None,
+                        workspace::OpenInPane::Existing,
                         focus_item,
                         allow_preview,
                         true,

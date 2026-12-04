@@ -3072,6 +3072,92 @@ async fn test_non_project_file_matches_history_with_hidden_root(cx: &mut gpui::T
 }
 
 #[gpui::test]
+async fn test_file_picker_reuses_tabs_for_paths_and_locations(cx: &mut TestAppContext) {
+    let state = init_test(cx);
+    state
+        .fs
+        .as_fake()
+        .insert_tree(
+            path!("/root"),
+            json!({ "target.txt": "abcdef\n".repeat(180), "origin.txt": "" }),
+        )
+        .await;
+    let project = Project::test(state.fs.clone(), [path!("/root").as_ref()], cx).await;
+    let worktree_id = project.read_with(cx, |project, cx| {
+        project.worktrees(cx).next().unwrap().read(cx).id()
+    });
+    let (window, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let workspace = window.read_with(cx, |window, _| window.workspace().clone());
+    let target = workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.open_path(
+                (worktree_id, rel_path("target.txt")),
+                None,
+                true,
+                window,
+                cx,
+            )
+        })
+        .await
+        .unwrap()
+        .downcast::<Editor>()
+        .unwrap();
+    let origin = workspace
+        .update_in(cx, |workspace, window, cx| {
+            let pane = workspace.split_pane(
+                workspace.active_pane().clone(),
+                workspace::SplitDirection::Right,
+                window,
+                cx,
+            );
+            workspace.open_path(
+                (worktree_id, rel_path("origin.txt")),
+                Some(pane.downgrade()),
+                true,
+                window,
+                cx,
+            )
+        })
+        .await
+        .unwrap()
+        .downcast::<Editor>()
+        .unwrap();
+
+    let mut previous_scroll = None;
+    for query in ["target.txt:141:4", "target.txt"] {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.activate_item(&origin, true, true, window, cx);
+        });
+        cx.run_until_parked();
+        let finder = open_file_picker(&workspace, cx);
+        search_file_paths(&finder, query, cx).await;
+        if previous_scroll.is_some() {
+            cx.dispatch_action(picker::OpenInNewTab);
+        } else {
+            cx.dispatch_action(Confirm);
+        }
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(workspace.active_item_as::<Editor>(cx), Some(target.clone()));
+            assert_eq!(workspace.items(cx).count(), 2);
+        });
+        let scroll = target.update_in(cx, |editor, _, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            assert_eq!(
+                editor.selections.newest::<Point>(&snapshot).head(),
+                Point::new(140, 3)
+            );
+            editor.scroll_position(cx)
+        });
+        if let Some(previous) = previous_scroll {
+            assert_eq!(scroll, previous);
+        }
+        previous_scroll = Some(scroll);
+    }
+}
+
+#[gpui::test]
 async fn test_single_file_search_result_split_open(cx: &mut gpui::TestAppContext) {
     let app_state = init_test(cx);
     app_state

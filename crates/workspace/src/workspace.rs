@@ -1597,6 +1597,31 @@ pub enum OpenVisible {
     OnlyDirectories,
 }
 
+/// Determines which pane receives a file or project item.
+pub enum OpenInPane<P> {
+    /// Follow the workspace's `reveal_if_open` setting.
+    Default,
+    /// Prefer an open tab in any pane, starting with the active pane.
+    Existing,
+    Specific(P),
+}
+
+impl<P> From<Option<P>> for OpenInPane<P> {
+    fn from(pane: Option<P>) -> Self {
+        pane.map_or(Self::Default, Self::Specific)
+    }
+}
+
+impl<P> OpenInPane<P> {
+    fn resolve(self, cx: &App) -> (Option<P>, bool) {
+        match self {
+            Self::Default => (None, WorkspaceSettings::get_global(cx).reveal_if_open),
+            Self::Existing => (None, true),
+            Self::Specific(pane) => (Some(pane), false),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum OpenPathPromptMode {
     SelectPath,
@@ -5255,14 +5280,14 @@ impl Workspace {
     pub fn open_path_preview(
         &mut self,
         path: impl Into<ProjectPath>,
-        pane: Option<WeakEntity<Pane>>,
+        pane: impl Into<OpenInPane<WeakEntity<Pane>>>,
         focus_item: bool,
         allow_preview: bool,
         activate: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> Task<anyhow::Result<Box<dyn ItemHandle>>> {
-        let reveal_if_open = pane.is_none() && WorkspaceSettings::get_global(cx).reveal_if_open;
+        let (pane, reveal_if_open) = pane.into().resolve(cx);
         let requested_pane = pane.unwrap_or_else(|| {
             self.last_active_center_pane.clone().unwrap_or_else(|| {
                 self.panes
@@ -5624,20 +5649,28 @@ impl Workspace {
         T: ProjectItem,
     {
         use project::ProjectItem as _;
-        let project_item = project_item.read(cx);
-        let entry_id = project_item.entry_id(cx);
-        let project_path = project_item.project_path(cx);
-
-        let mut item = None;
-        if let Some(entry_id) = entry_id {
-            item = pane.read(cx).item_for_entry(entry_id, cx);
-        }
-        if item.is_none()
-            && let Some(project_path) = project_path
+        let pane = pane.read(cx);
+        let model_id = project_item.entity_id();
+        let is_model = |item: &dyn ItemHandle| {
+            item.buffer_kind(cx) == ItemBufferKind::Singleton
+                && item.project_item_model_ids(cx).as_slice() == [model_id]
+        };
+        if let Some(active) = pane.active_item().filter(|item| is_model(item.as_ref()))
+            && let Some(item) = active.downcast::<T>()
         {
-            item = pane.read(cx).item_for_path(project_path, cx);
+            return Some(item);
         }
 
+        let project_item = project_item.read(cx);
+        let item = if let Some(entry_id) = project_item.entry_id(cx)
+            && let Some(item) = pane.item_for_entry(entry_id, cx)
+        {
+            Some(item)
+        } else if let Some(path) = project_item.project_path(cx) {
+            pane.item_for_path(path, cx)
+        } else {
+            pane.items().find(|item| is_model(item.as_ref())).cloned()
+        };
         item.and_then(|item| item.downcast::<T>())
     }
 
@@ -5646,7 +5679,7 @@ impl Workspace {
     /// opening to that pane.
     pub fn open_project_item<T>(
         &mut self,
-        pane: Option<Entity<Pane>>,
+        pane: impl Into<OpenInPane<Entity<Pane>>>,
         project_item: Entity<T::Item>,
         activate_pane: bool,
         focus_item: bool,
@@ -5658,7 +5691,7 @@ impl Workspace {
     where
         T: ProjectItem,
     {
-        let reveal_if_open = pane.is_none() && WorkspaceSettings::get_global(cx).reveal_if_open;
+        let (pane, reveal_if_open) = pane.into().resolve(cx);
         let requested_pane = pane.unwrap_or_else(|| self.active_pane.clone());
         let existing_item = self
             .find_project_item(&requested_pane, &project_item, cx)

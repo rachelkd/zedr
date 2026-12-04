@@ -231,7 +231,7 @@ impl PickerDelegate for OutlineViewDelegate {
             && let Some(workspace) = self.active_editor.read(cx).workspace()
         {
             workspace.update(cx, |workspace, cx| {
-                Editor::open_location_in_new_tab(workspace, location, None, window, cx)
+                Editor::open_location_in_tab(workspace, location, None, window, cx)
             });
             self.dismissed(window, cx);
         }

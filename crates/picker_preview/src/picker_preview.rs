@@ -55,14 +55,31 @@ struct EditorPreviewHandle(Entity<EditorPreview>);
 
 impl PreviewBackend for EditorPreviewHandle {
     fn open_in_new_tab(&self, window: &mut Window, cx: &mut App) -> bool {
-        let Some(location) = self.0.read(cx).location(cx) else {
+        let Some(target) = self.0.read(cx).target.clone() else {
             return false;
         };
         let Some(workspace) = workspace::Workspace::for_window(window, cx) else {
             return false;
         };
         workspace.update(cx, |workspace, cx| {
-            Editor::open_location_in_new_tab(workspace, location, None, window, cx)
+            if let Some(range) = target.matched_range {
+                let location = language::Location {
+                    buffer: target.buffer,
+                    range,
+                };
+                Editor::open_location_in_tab(workspace, location, None, window, cx);
+            } else {
+                workspace.open_project_item::<Editor>(
+                    workspace::OpenInPane::Existing,
+                    target.buffer,
+                    true,
+                    true,
+                    true,
+                    false,
+                    window,
+                    cx,
+                );
+            }
         });
         true
     }
@@ -109,6 +126,7 @@ impl PreviewBackend for EditorPreviewHandle {
 
 struct SearchMatchLineHighlight;
 
+#[derive(Clone)]
 struct PreviewTarget {
     buffer: Entity<Buffer>,
     matched_range: Option<Range<language::Anchor>>,
@@ -434,18 +452,6 @@ impl EditorPreview {
         });
         self.refresh_single_row_highlight(cx);
         self.scroll_to_focus_match(true, window, cx);
-    }
-
-    fn location(&self, cx: &App) -> Option<language::Location> {
-        let target = self.target.as_ref()?;
-        let range = target.matched_range.clone().unwrap_or_else(|| {
-            let start = target.buffer.read(cx).anchor_before(0);
-            start..start
-        });
-        Some(language::Location {
-            buffer: target.buffer.clone(),
-            range,
-        })
     }
 
     fn refresh_symbols(&mut self, cx: &mut Context<Self>) {

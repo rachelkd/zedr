@@ -1063,28 +1063,20 @@ impl Pane {
         cx: &mut Context<Self>,
         build_item: WorkspaceItemBuilder,
     ) -> Box<dyn ItemHandle> {
-        let mut existing_item = None;
-        if let Some(project_entry_id) = project_entry_id {
-            for (index, item) in self.items.iter().enumerate() {
-                if item.buffer_kind(cx) == ItemBufferKind::Singleton
-                    && item.project_entry_ids(cx).as_slice() == [project_entry_id]
-                {
-                    let item = item.boxed_clone();
-                    existing_item = Some((index, item));
-                    break;
-                }
-            }
-        } else {
-            for (index, item) in self.items.iter().enumerate() {
-                if item.buffer_kind(cx) == ItemBufferKind::Singleton
-                    && item.project_path(cx).as_ref() == Some(&project_path)
-                {
-                    let item = item.boxed_clone();
-                    existing_item = Some((index, item));
-                    break;
-                }
-            }
-        }
+        let existing_item = self
+            .items
+            .get(self.active_item_index)
+            .map(|item| (self.active_item_index, item))
+            .into_iter()
+            .chain(self.items.iter().enumerate())
+            .find(|(_, item)| {
+                item.buffer_kind(cx) == ItemBufferKind::Singleton
+                    && match project_entry_id {
+                        Some(id) => item.project_entry_ids(cx).as_slice() == [id],
+                        None => item.project_path(cx).as_ref() == Some(&project_path),
+                    }
+            })
+            .map(|(index, item)| (index, item.boxed_clone()));
 
         let preview_was_active = self.preview_item_idx() == Some(self.active_item_index);
 
@@ -1219,39 +1211,6 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.insert_item(
-            item,
-            activate_pane,
-            focus_item,
-            activate,
-            destination_index,
-            true,
-            window,
-            cx,
-        );
-    }
-
-    /// Opens an independent view even when this pane already shows the same file.
-    pub fn add_item_as_new_tab(
-        &mut self,
-        item: Box<dyn ItemHandle>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.insert_item(item, true, true, true, None, false, window, cx);
-    }
-
-    fn insert_item(
-        &mut self,
-        item: Box<dyn ItemHandle>,
-        activate_pane: bool,
-        focus_item: bool,
-        activate: bool,
-        destination_index: Option<usize>,
-        reuse_file: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
         let item_already_exists = self
             .items
             .iter()
@@ -1294,7 +1253,7 @@ impl Pane {
         };
 
         // Does the item already exist?
-        let project_entry_id = if reuse_file && item.buffer_kind(cx) == ItemBufferKind::Singleton {
+        let project_entry_id = if item.buffer_kind(cx) == ItemBufferKind::Singleton {
             item.project_entry_ids(cx).first().copied()
         } else {
             None

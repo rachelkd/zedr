@@ -523,7 +523,7 @@ impl PickerDelegate for CallHierarchyDelegate {
         };
         self.workspace
             .update(cx, |workspace, cx| {
-                Editor::open_location_in_new_tab(workspace, call.target.clone(), None, window, cx)
+                Editor::open_location_in_tab(workspace, call.target.clone(), None, window, cx)
             })
             .log_err();
         self.dismissed(window, cx);
@@ -631,21 +631,13 @@ impl PickerDelegate for CallHierarchyDelegate {
             .update(cx, |workspace, cx| {
                 let position = target.to_point(&buffer.read(cx).snapshot());
                 let pane = if secondary {
-                    workspace.adjacent_pane(window, cx)
+                    workspace::OpenInPane::Specific(workspace.adjacent_pane(window, cx))
                 } else {
-                    workspace.active_pane().clone()
+                    workspace::OpenInPane::Existing
                 };
 
-                let editor = workspace.open_project_item::<Editor>(
-                    Some(pane),
-                    buffer,
-                    true,
-                    true,
-                    true,
-                    true,
-                    window,
-                    cx,
-                );
+                let editor = workspace
+                    .open_project_item::<Editor>(pane, buffer, true, true, true, true, window, cx);
 
                 editor.update(cx, |editor, cx| {
                     editor.change_selections(

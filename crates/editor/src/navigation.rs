@@ -1985,7 +1985,11 @@ impl Editor {
                                         .enable_preview_file_from_code_navigation;
 
                                     let editor = workspace.open_project_item(
-                                        split.then_some(requested_pane.clone()),
+                                        if split {
+                                            workspace::OpenInPane::Specific(requested_pane.clone())
+                                        } else {
+                                            workspace::OpenInPane::Existing
+                                        },
                                         target_buffer.clone(),
                                         true,
                                         true,
@@ -2199,8 +2203,8 @@ impl Editor {
         self.navigate_to_hover_links(None, vec![link], origin, split, window, cx)
     }
 
-    /// Opens a regular, independent view of a source location, including in the current file.
-    pub fn open_location_in_new_tab(
+    /// Focuses a source file's regular tab and navigates to the selected location.
+    pub fn open_location_in_tab(
         workspace: &mut Workspace,
         location: Location,
         origin: Option<NavigationEntry>,
@@ -2208,32 +2212,29 @@ impl Editor {
         cx: &mut Context<Workspace>,
     ) {
         let previous = workspace.active_item(cx);
-        let range = language::OffsetRangeExt::to_point(
-            &location.range,
-            &location.buffer.read(cx).text_snapshot(),
+        let range = location.range.to_point(location.buffer.read(cx));
+        let editor = workspace.open_project_item::<Self>(
+            workspace::OpenInPane::Existing,
+            location.buffer,
+            true,
+            true,
+            true,
+            false,
+            window,
+            cx,
         );
-        let editor = cx.new(|cx| {
-            Self::for_buffer(
-                location.buffer,
-                Some(workspace.project().clone()),
-                window,
-                cx,
-            )
-        });
-        workspace.active_pane().update(cx, |pane, cx| {
-            pane.add_item_as_new_tab(Box::new(editor.clone()), window, cx)
-        });
+        let pane = workspace
+            .pane_for(&editor)
+            .unwrap_or_else(|| workspace.active_pane().clone());
         editor.update(cx, |editor, cx| {
-            editor.change_selections(
-                SelectionEffects::scroll(Autoscroll::center()).unfold(),
-                window,
-                cx,
-                |selections| selections.select_ranges([range]),
-            );
+            let same_tab = previous
+                .as_ref()
+                .is_some_and(|item| item.item_id() == cx.entity_id());
+            editor.go_to_singleton_buffer_range_impl(range, same_tab, window, cx);
             if let Some(previous) = previous {
                 editor.navigated_from(previous.as_ref(), cx);
             }
-            editor.push_tag_in_pane(workspace.active_pane(), origin, cx);
+            editor.push_tag_in_pane(&pane, origin, cx);
         });
     }
 

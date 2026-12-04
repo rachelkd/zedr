@@ -723,7 +723,11 @@ mod tests {
         cx.dispatch_action(picker::OpenInNewTab);
         cx.run_until_parked();
         let selected = workspace.read_with(cx, |w, cx| w.active_item_as::<Editor>(cx).unwrap());
-        assert_ne!(selected, origin);
+        assert_eq!(selected, origin);
+        assert_eq!(
+            workspace.read_with(cx, |workspace, cx| workspace.items(cx).count()),
+            1
+        );
         selected.update_in(cx, |editor, window, cx| {
             let snapshot = editor.snapshot(window, cx);
             assert_eq!(
@@ -735,7 +739,7 @@ mod tests {
                 2
             );
         });
-        assert_eq!(state(cx), before);
+        let selected_state = state(cx);
         for action in [
             Box::new(JumpList) as Box<dyn gpui::Action>,
             Box::new(UndoHistory),
@@ -746,6 +750,7 @@ mod tests {
             cx.run_until_parked();
             assert!(cx.debug_bounds("navigation-new-tab").is_some());
             cx.dispatch_action(menu::Cancel);
+            assert_eq!(state(cx), selected_state);
         }
 
         let buffer = origin.read_with(cx, |editor, cx| editor.active_buffer(cx).unwrap());

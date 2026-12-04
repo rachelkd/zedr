@@ -7,8 +7,8 @@ Zedr is my personal fork of Zed for Apple Silicon. I build it on [upstream stabl
 
 ## Features
 
-- **Smooth navigation.** Follow `Ctrl-D` and `Ctrl-U` through files, multibuffer excerpts, and both sides of a split diff. Same-file definition and history jumps animate across tabs, as do `gg` and `G` within a tab. Long jumps show the departure and arrival in at most 200 ms. The animation respects `reduce_motion` and yields to the wheel or trackpad.
-- **Floating source previews.** Browse matches above the current editor. Scroll the full source with the trackpad or `Ctrl-B` and `Ctrl-F`. Press `Esc` to return to the same tab, cursor and scroll position. The preview shows the enclosing class and function above the highlighted match. Source rows and previews use the buffer font size. Matches in the same file scroll into view as you move through the list. **Open in tab** (⌘⌥T) keeps a location, the full reference list, or all grep results. A single definition opens directly in a new tab.
+- **Smooth navigation.** Follow `Ctrl-D` and `Ctrl-U` through files, multibuffer excerpts, and both sides of a split diff. Same-file definition jumps, history jumps, `gg`, and `G` scroll smoothly from your current position. Long jumps show the departure and arrival in at most 200 ms. The animation respects `reduce_motion` and yields to the wheel or trackpad.
+- **Floating source previews.** Browse matches above the current editor. Scroll the full source with the trackpad or `Ctrl-B` and `Ctrl-F`. Press `Esc` to return to the same tab, cursor and scroll position. The preview shows the enclosing class and function above the highlighted match. Source rows and previews use the buffer font size. Matches in the same file scroll into view as you move through the list. **Open in tab** (⌘⌥T) keeps a location, the full reference list, or all grep results. A single definition opens directly. Navigating to a file reuses its tab, including in another pane.
 
 The Vim shortcuts follow my LazyVim and Snacks mappings. Uppercase letters below mean Shift.
 
