@@ -474,6 +474,10 @@ impl SerializedPane {
             })?;
         }
 
+        crate::pane::tab_groups::restore_tab_groups(pane, workspace_id, &self.children, &items, cx)
+            .await
+            .log_err();
+
         anyhow::Ok(items)
     }
 }

@@ -6504,6 +6504,7 @@ impl Workspace {
                 cx.notify();
             }
             pane::Event::ItemPinned | pane::Event::ItemUnpinned => {}
+            pane::Event::TabGroupsChanged => {}
         }
 
         if serialize_workspace {
@@ -8123,6 +8124,11 @@ impl Workspace {
 
                 let db = WorkspaceDb::global(cx);
                 let kvp = db::kvp::KeyValueStore::global(cx);
+                // Saving mid-restore would replace the stored groups before every pane read them.
+                let save_tab_groups = (!self.restoring_workspace.get()).then(|| {
+                    let rows = pane::tab_groups::serialize_tab_groups(self.center.panes(), cx);
+                    pane::tab_groups::save_tab_groups(database_id, rows, db.clone(), cx)
+                });
                 cx.background_spawn(async move {
                     if let Some(docks) = default_docks {
                         persistence::write_default_dock_state(&kvp, docks)
@@ -8130,6 +8136,9 @@ impl Workspace {
                             .log_err();
                     }
                     db.save_workspace(serialized_workspace).await;
+                    if let Some(save_tab_groups) = save_tab_groups {
+                        save_tab_groups.await;
+                    }
                 })
             }
             WorkspaceLocation::None => {

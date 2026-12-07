@@ -55,6 +55,10 @@ use util::{
     serde::default_true, truncate_and_remove_front,
 };
 
+pub(crate) mod tab_groups;
+
+pub use tab_groups::{TabGroup, TabGroupId};
+
 /// A selected entry in e.g. project panel.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SelectedEntry {
@@ -342,6 +346,7 @@ pub enum Event {
     },
     ItemPinned,
     ItemUnpinned,
+    TabGroupsChanged,
     JoinAll,
     JoinIntoNext,
     ChangeItemTitle,
@@ -388,6 +393,7 @@ impl fmt::Debug for Event {
                 .finish(),
             Event::ItemPinned => f.write_str("ItemPinned"),
             Event::ItemUnpinned => f.write_str("ItemUnpinned"),
+            Event::TabGroupsChanged => f.write_str("TabGroupsChanged"),
         }
     }
 }
@@ -445,6 +451,7 @@ pub struct Pane {
     pub new_item_context_menu_handle: PopoverMenuHandle<ContextMenu>,
     pub split_item_context_menu_handle: PopoverMenuHandle<ContextMenu>,
     pinned_tab_count: usize,
+    tab_groups: tab_groups::TabGroups,
     diagnostics: HashMap<ProjectPath, DiagnosticSeverity>,
     zoom_out_on_close: bool,
     focus_follows_mouse: FocusFollowsMouse,
@@ -615,6 +622,7 @@ impl Pane {
             split_item_context_menu_handle: Default::default(),
             new_item_context_menu_handle: Default::default(),
             pinned_tab_count: 0,
+            tab_groups: Default::default(),
             diagnostics: Default::default(),
             zoom_out_on_close: true,
             focus_follows_mouse: WorkspaceSettings::get_global(cx).focus_follows_mouse,
@@ -1303,6 +1311,7 @@ impl Pane {
                     }
                 }
 
+                self.tab_group_item_moved(insertion_index);
                 cx.notify();
             }
 
@@ -1311,6 +1320,7 @@ impl Pane {
             }
         } else {
             self.items.insert(insertion_index, item.clone());
+            self.tab_group_item_moved(insertion_index);
             cx.notify();
 
             if activate {
@@ -1469,6 +1479,7 @@ impl Pane {
     ) {
         use NavigationMode::{GoingBack, GoingForward};
         if index < self.items.len() {
+            self.tab_groups_before_activate(index, cx);
             let prev_active_item_ix = mem::replace(&mut self.active_item_index, index);
             if (prev_active_item_ix != self.active_item_index
                 || matches!(self.nav_history.mode(), GoingBack | GoingForward))
@@ -1498,7 +1509,7 @@ impl Pane {
         if !self.is_tab_pinned(index) {
             self.suppress_scroll = false;
             self.tab_bar_scroll_handle
-                .scroll_to_item(index - self.pinned_tab_count);
+                .scroll_to_item(self.tab_bar_child_index(index));
         }
     }
 
@@ -1521,12 +1532,9 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut index = self.active_item_index;
-        if index > 0 {
-            index -= 1;
-        } else if action.wrap_around && !self.items.is_empty() {
-            index = self.items.len() - 1;
-        }
+        let index = self
+            .adjacent_visible_tab_index(false, action.wrap_around)
+            .unwrap_or(self.active_item_index);
         self.activate_item(index, true, true, window, cx);
     }
 
@@ -1536,12 +1544,9 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut index = self.active_item_index;
-        if index + 1 < self.items.len() {
-            index += 1;
-        } else if action.wrap_around {
-            index = 0;
-        }
+        let index = self
+            .adjacent_visible_tab_index(true, action.wrap_around)
+            .unwrap_or(self.active_item_index);
         self.activate_item(index, true, true, window, cx);
     }
 
@@ -1557,6 +1562,7 @@ impl Pane {
         }
 
         self.items.swap(index, index - 1);
+        self.tab_group_item_moved(index - 1);
         self.activate_item(index - 1, true, true, window, cx);
     }
 
@@ -1572,6 +1578,7 @@ impl Pane {
         }
 
         self.items.swap(index, index + 1);
+        self.tab_group_item_moved(index + 1);
         self.activate_item(index + 1, true, true, window, cx);
     }
 
@@ -2157,6 +2164,7 @@ impl Pane {
                 }
             };
 
+            let index_to_activate = self.visible_tab_index_for_close(index_to_activate, item_index);
             let should_activate = activate_pane || self.has_focus(window, cx);
             if self.items.len() == 1 && should_activate {
                 self.focus_handle.focus(window, cx);
@@ -2172,6 +2180,7 @@ impl Pane {
         }
 
         let item = self.items.remove(item_index);
+        self.tab_group_item_removed(item.item_id());
 
         cx.emit(Event::RemovedItem { item: item.clone() });
         if self.items.is_empty() {
@@ -2732,6 +2741,7 @@ impl Pane {
 
             if matches!(operation, PinOperation::Pin) {
                 self.unpreview_item_if_preview(id);
+                self.tab_group_item_removed(id);
             }
 
             match operation {
@@ -2928,6 +2938,11 @@ impl Pane {
             .on_click(cx.listener({
                 let item_handle = item.boxed_clone();
                 move |pane: &mut Self, event: &ClickEvent, window, cx| {
+                    if event.modifiers().shift {
+                        pane.select_tabs_through(ix, cx);
+                        return;
+                    }
+                    pane.clear_tab_selection(cx);
                     if event.click_count() > 1 {
                         pane.unpreview_item_if_preview(item_id);
                         let extra_actions = item_handle.tab_extra_context_menu_actions(window, cx);
@@ -3057,6 +3072,7 @@ impl Pane {
                 });
                 this.end_slot(end_slot)
             })
+            .children(self.render_tab_group_decorations(ix, cx))
             .child(
                 h_flex()
                     .id(("pane-tab-content", ix))
@@ -3142,6 +3158,7 @@ impl Pane {
                         close_pinned: false,
                     };
                     if let Some(pane) = pane.upgrade() {
+                        let tab_group_menu = pane.read(cx).tab_group_menu(item_id);
                         menu = menu
                             .entry(
                                 "Close",
@@ -3255,6 +3272,14 @@ impl Pane {
                                     )
                                 }
                             })
+                        };
+                        let pin_tab_entries = |menu: ContextMenu| {
+                            pin_tab_entries(menu).when_some(
+                                tab_group_menu,
+                                |menu, tab_group_menu| {
+                                    tab_group_menu.add_entries(menu, &pane, window)
+                                },
+                            )
                         };
 
                         if can_toggle_read_only && capability != Capability::ReadOnly {
@@ -3546,7 +3571,8 @@ impl Pane {
             );
             self.pinned_tab_count = tab_count;
         }
-        let unpinned_tabs = tab_items.split_off(self.pinned_tab_count);
+        let unpinned_tabs =
+            self.render_tab_groups(tab_items.split_off(self.pinned_tab_count), window, cx);
         let pinned_tabs = tab_items;
 
         let tab_bar_settings = TabBarSettings::get_global(cx);
@@ -4002,6 +4028,7 @@ impl Pane {
                                     }
                                 }
                                 this.pinned_tab_count += 1;
+                                this.tab_group_item_removed(item_id);
                                 cx.notify();
                             }
                         }
