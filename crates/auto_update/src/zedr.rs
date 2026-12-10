@@ -371,9 +371,10 @@ mod tests {
     async fn installs_the_signed_disk_image_to_the_existing_app_path(
         cx: &mut gpui::TestAppContext,
     ) {
-        use std::{fs, path::Path, process::Command};
+        use smol::process::Command;
+        use std::{fs, path::Path};
 
-        fn make_app(path: &Path, id: &str, version: &str) {
+        async fn make_app(path: &Path, id: &str, version: &str) {
             let contents = path.join("Contents");
             fs::create_dir_all(contents.join("MacOS")).unwrap();
             fs::copy("/usr/bin/true", contents.join("MacOS/zed")).unwrap();
@@ -393,6 +394,7 @@ mod tests {
                 .args(["--force", "--sign", "-"])
                 .arg(path)
                 .output()
+                .await
                 .unwrap();
             assert!(
                 signed.status.success(),
@@ -406,9 +408,9 @@ mod tests {
         let installed = dir.path().join("My Editor.app");
         let stock = dir.path().join("Zed.app");
         let source = dir.path().join("image/Zedr.app");
-        make_app(&installed, "com.rachelkd.zed-smooth", "1");
-        make_app(&stock, "dev.zed.Zed", "1");
-        make_app(&source, "com.rachelkd.zed-smooth", "2");
+        make_app(&installed, "com.rachelkd.zed-smooth", "1").await;
+        make_app(&stock, "dev.zed.Zed", "1").await;
+        make_app(&source, "com.rachelkd.zed-smooth", "2").await;
         let info = Path::new("Contents/Info.plist");
         let old = fs::read(installed.join(info)).unwrap();
         let original_stock = fs::read(stock.join(info)).unwrap();
@@ -423,6 +425,7 @@ mod tests {
             .arg(source.parent().unwrap())
             .arg(&dmg)
             .output()
+            .await
             .unwrap();
         assert!(
             built.status.success(),
