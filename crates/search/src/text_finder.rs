@@ -102,8 +102,9 @@ impl TextFinderDb {
 /// it. `options` carries the workspace's last-used filters when there are any persisted; it is
 /// `None` only the first time the finder is used in a workspace, leaving the filters at their
 /// setting-derived defaults.
+#[derive(Default)]
 pub(crate) struct SearchSeed {
-    query: QuerySeed,
+    query: Option<QuerySeed>,
     options: Option<SearchOptions>,
 }
 
@@ -129,11 +130,8 @@ fn load_last_search(workspace_id: Option<WorkspaceId>, cx: &App) -> Option<Searc
         .last_search(workspace_id?)
         .log_err()
         .flatten()?;
-    if query.is_empty() {
-        return None;
-    }
     Some(SearchSeed {
-        query: QuerySeed::Query(query),
+        query: (!query.is_empty()).then(|| QuerySeed::Query(query)),
         options: Some(SearchOptions::from_bits_truncate(search_options as u8)),
     })
 }
@@ -212,7 +210,7 @@ impl TextFinder {
                     remove_project_search_tab(project_search_item_id, workspace, window, cx);
                     let workspace_id = workspace.database_id();
                     workspace.toggle_modal(window, cx, |window, cx| {
-                        Self::new(delegate, None, workspace_id, window, cx)
+                        Self::new(delegate, SearchSeed::default(), workspace_id, window, cx)
                     });
                 })
                 .ok();
@@ -367,19 +365,20 @@ impl TextFinder {
             .update(cx, |p, _| p.delegate.in_progress_search.take_connected())
     }
 
-    /// Guess the query the user probably wants for pre-populating the search input.
+    /// Guess the query the user probably wants for pre-populating the search input. The last
+    /// filters are restored even when there's no query to seed.
     fn seed_query(
         workspace: &mut Workspace,
         window: &mut Window,
         cx: &mut Context<Workspace>,
-    ) -> Option<SearchSeed> {
+    ) -> SearchSeed {
         let last_search = load_last_search(workspace.database_id(), cx);
         let options = last_search.as_ref().and_then(|seed| seed.options);
 
         let query = Self::active_item_query(workspace, window, cx)
-            .or_else(|| last_search.map(|seed| seed.query))?;
+            .or_else(|| last_search.and_then(|seed| seed.query));
 
-        Some(SearchSeed { query, options })
+        SearchSeed { query, options }
     }
 
     /// The query to seed from the focused or active item, if any.
@@ -456,10 +455,10 @@ impl TextFinder {
                 .and_then(|item| item.to_searchable_item_handle(cx))
                 .map(|item| item.query_suggestion(Some(SeedQuerySetting::Always), window, cx))
                 .unwrap_or_default();
-            Some(SearchSeed {
-                query: QuerySeed::Text(query),
+            SearchSeed {
+                query: Some(QuerySeed::Text(query)),
                 options: None,
-            })
+            }
         } else {
             Self::seed_query(workspace, window, cx)
         };
@@ -483,15 +482,15 @@ impl TextFinder {
         } else {
             r"\b(TODO|FIX|FIXME|BUG|FIXIT|ISSUE|HACK|WARN|WARNING|XXX|PERF|OPTIM|PERFORMANCE|OPTIMIZE|NOTE|INFO|TEST|TESTING|PASSED|FAILED):"
         };
-        let seed = Some(SearchSeed {
-            query: QuerySeed::Query(pattern.into()),
+        let seed = SearchSeed {
+            query: Some(QuerySeed::Query(pattern.into())),
             options: Some(SearchOptions::REGEX | SearchOptions::CASE_SENSITIVE),
-        });
+        };
         Self::open(seed, window, cx).detach();
     }
 
     pub(crate) fn open(
-        seed_query: Option<SearchSeed>,
+        seed_query: SearchSeed,
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> Task<()> {
@@ -499,7 +498,7 @@ impl TextFinder {
     }
 
     fn open_scoped(
-        seed_query: Option<SearchSeed>,
+        seed_query: SearchSeed,
         buffers: Option<Vec<Entity<Buffer>>>,
         root: Option<String>,
         window: &mut Window,
@@ -532,7 +531,7 @@ impl TextFinder {
 
     fn new(
         delegate: Delegate,
-        seed_query: Option<SearchSeed>,
+        seed_query: SearchSeed,
         workspace_id: Option<WorkspaceId>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -557,12 +556,12 @@ impl TextFinder {
             picker.delegate.focus_handle = picker_focus_handle.clone();
             picker.delegate.query_editor = Some(query_editor);
             picker.delegate.hook_up_any_ongoing_search(picker_weak, cx);
-            if let Some(seed_query) = seed_query {
-                // Restore filters before seeding the query so the initial search runs with them.
-                if let Some(options) = seed_query.options {
-                    picker.delegate.search_options = options;
-                }
-                let query = seed_query.query.into_query(picker.delegate.search_options);
+            // Restore filters before seeding the query so the initial search runs with them.
+            if let Some(options) = seed_query.options {
+                picker.delegate.search_options = options;
+            }
+            if let Some(query) = seed_query.query {
+                let query = query.into_query(picker.delegate.search_options);
                 picker.set_query(&query, window, cx);
                 picker.select_query(window, cx);
             }
@@ -595,6 +594,17 @@ impl TextFinder {
             workspace_id,
             _subscription: subscription,
         }
+    }
+
+    fn toggle_search_option(
+        &mut self,
+        options: SearchOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.picker.update(cx, |picker, cx| {
+            delegate::toggle_search_option(picker, options, window, cx);
+        });
     }
 
     fn project_search_view(&self, cx: &mut App) -> Entity<ProjectSearchView> {
@@ -660,6 +670,7 @@ mod tests {
 
     use super::delegate::toggle_search_option;
     use super::*;
+    use crate::ToggleCaseSensitive;
 
     fn init_test(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -822,13 +833,11 @@ mod tests {
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
 
         let seed_query = SearchSeed {
-            query: QuerySeed::Query("ONE".to_string()),
+            query: Some(QuerySeed::Query("ONE".to_string())),
             options: None,
         };
         workspace
-            .update_in(cx, |_, window, cx| {
-                TextFinder::open(Some(seed_query), window, cx)
-            })
+            .update_in(cx, |_, window, cx| TextFinder::open(seed_query, window, cx))
             .await;
 
         workspace.update(cx, |workspace, cx| {
@@ -868,13 +877,11 @@ mod tests {
 
         let initial_query = "unique_search_query";
         let seed_query = SearchSeed {
-            query: QuerySeed::Query(initial_query.to_string()),
+            query: Some(QuerySeed::Query(initial_query.to_string())),
             options: None,
         };
         workspace
-            .update_in(cx, |_, window, cx| {
-                TextFinder::open(Some(seed_query), window, cx)
-            })
+            .update_in(cx, |_, window, cx| TextFinder::open(seed_query, window, cx))
             .await;
         workspace.update_in(cx, |workspace, window, cx| {
             assert!(workspace.hide_modal(window, cx));
@@ -885,7 +892,7 @@ mod tests {
             TextFinder::seed_query(workspace, window, cx)
         });
         assert!(matches!(
-            seed_query.as_ref().map(|seed| &seed.query),
+            &seed_query.query,
             Some(QuerySeed::Query(query)) if query == initial_query
         ));
         workspace
@@ -911,7 +918,7 @@ mod tests {
         let seed_query = workspace.update_in(cx, |workspace, window, cx| {
             TextFinder::seed_query(workspace, window, cx)
         });
-        assert!(seed_query.is_none());
+        assert!(seed_query.query.is_none());
     }
 
     #[gpui::test]
@@ -945,14 +952,12 @@ mod tests {
                 editor
             });
             workspace.add_item_to_active_pane(Box::new(editor), None, true, window, cx);
-            let mut seed_query = TextFinder::seed_query(workspace, window, cx).unwrap();
+            let mut seed_query = TextFinder::seed_query(workspace, window, cx);
             seed_query.options = Some(SearchOptions::REGEX);
             seed_query
         });
         workspace
-            .update_in(cx, |_, window, cx| {
-                TextFinder::open(Some(seed_query), window, cx)
-            })
+            .update_in(cx, |_, window, cx| TextFinder::open(seed_query, window, cx))
             .await;
         cx.run_until_parked();
 
@@ -984,6 +989,203 @@ mod tests {
                 None,
                 "highlighting should be dropped once the regex filter is off"
             );
+        });
+    }
+
+    async fn open_text_finder(
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> Entity<Picker<Delegate>> {
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                let seed_query = TextFinder::seed_query(workspace, window, cx);
+                TextFinder::open(seed_query, window, cx)
+            })
+            .await;
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, cx| {
+            workspace
+                .active_modal::<TextFinder>(cx)
+                .expect("text finder should be open")
+                .read(cx)
+                .picker
+                .clone()
+        })
+    }
+
+    #[gpui::test]
+    async fn test_search_option_keybindings(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| {
+            let jetbrains_keymap = settings::BaseKeymap::JetBrains
+                .asset_path()
+                .expect("JetBrains should have a base keymap");
+            for (path, source) in [
+                (
+                    settings::DEFAULT_KEYMAP_PATH,
+                    settings::KeybindSource::Default,
+                ),
+                (jetbrains_keymap, settings::KeybindSource::Base),
+            ] {
+                let mut bindings =
+                    settings::KeymapFile::load_asset_allow_partial_failure(path, cx).unwrap();
+                for binding in &mut bindings {
+                    binding.set_meta(source.meta());
+                }
+                cx.bind_keys(bindings);
+            }
+        });
+
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            path!("/dir"),
+            json!({"one.rs": "const ONE: usize = 1; // one"}),
+        )
+        .await;
+        let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+        project.read_with(cx, |project, _| {
+            project.languages().add(Arc::new(language::Language::new(
+                language::LanguageConfig {
+                    name: "regex".into(),
+                    ..Default::default()
+                },
+                None,
+            )))
+        });
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+
+        let picker = open_text_finder(&workspace, cx).await;
+        cx.simulate_input("one");
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
+        cx.run_until_parked();
+        picker.read_with(cx, |picker, _| assert_eq!(picker.delegate.matches.len(), 2));
+
+        cx.update(|window, cx| {
+            let focus_handle = picker.read(cx).delegate.focus_handle.clone();
+            for action in [
+                &ToggleCaseSensitive as &dyn gpui::Action,
+                &crate::ToggleWholeWord,
+                &crate::ToggleRegex,
+                &crate::ToggleIncludeIgnored,
+            ] {
+                assert!(
+                    window
+                        .highest_precedence_binding_for_action_in(action, &focus_handle)
+                        .is_some(),
+                    "{} should show a key in its tooltip",
+                    action.name()
+                );
+            }
+        });
+
+        let keystrokes: &[(&str, SearchOptions)] = if cfg!(target_os = "macos") {
+            &[
+                ("alt-cmd-c", SearchOptions::CASE_SENSITIVE),
+                ("alt-cmd-w", SearchOptions::WHOLE_WORD),
+                ("alt-cmd-x", SearchOptions::REGEX),
+                ("cmd-shift-i", SearchOptions::INCLUDE_IGNORED),
+                ("alt-c", SearchOptions::CASE_SENSITIVE),
+                ("alt-w", SearchOptions::WHOLE_WORD),
+                ("alt-x", SearchOptions::REGEX),
+                ("ctrl-alt-c", SearchOptions::CASE_SENSITIVE),
+                ("ctrl-alt-w", SearchOptions::WHOLE_WORD),
+                ("ctrl-alt-x", SearchOptions::REGEX),
+            ]
+        } else {
+            &[
+                ("alt-c", SearchOptions::CASE_SENSITIVE),
+                ("alt-w", SearchOptions::WHOLE_WORD),
+                ("alt-r", SearchOptions::REGEX),
+                ("ctrl-shift-i", SearchOptions::INCLUDE_IGNORED),
+                ("alt-x", SearchOptions::REGEX),
+            ]
+        };
+        for &(keystroke, option) in keystrokes {
+            cx.simulate_keystrokes(keystroke);
+            picker.read_with(cx, |picker, cx| {
+                assert!(
+                    picker.delegate.search_options.contains(option),
+                    "{keystroke} should turn on {option:?}"
+                );
+                assert_eq!(
+                    query_language_name(&picker.delegate, cx).is_some(),
+                    option == SearchOptions::REGEX,
+                    "{keystroke} should only highlight the query in regex mode"
+                );
+            });
+            if option == SearchOptions::CASE_SENSITIVE {
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_millis(150));
+                cx.run_until_parked();
+                picker.read_with(cx, |picker, _| assert_eq!(picker.delegate.matches.len(), 1));
+            }
+
+            cx.simulate_keystrokes(keystroke);
+            picker.read_with(cx, |picker, _| {
+                assert!(
+                    !picker.delegate.search_options.contains(option),
+                    "{keystroke} should turn off {option:?}"
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    async fn test_search_options_restored_on_reopen(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(path!("/dir"), json!({"one.rs": "const ONE: usize = 1;"}))
+            .await;
+        let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        workspace.update(cx, |workspace, _cx| {
+            workspace.set_random_database_id();
+        });
+        let persistence_task = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.flush_serialization(window, cx)
+        });
+        persistence_task.await;
+
+        let restored_options = SearchOptions::CASE_SENSITIVE | SearchOptions::REGEX;
+        let picker = open_text_finder(&workspace, cx).await;
+        cx.dispatch_action(ToggleCaseSensitive);
+        cx.dispatch_action(crate::ToggleRegex);
+        cx.simulate_input("ONE");
+        picker.update_in(cx, |picker, window, cx| picker.set_query("", window, cx));
+        cx.dispatch_action(menu::Cancel);
+        cx.run_until_parked();
+
+        let picker = open_text_finder(&workspace, cx).await;
+        picker.read_with(cx, |picker, cx| {
+            assert_eq!(picker.query(cx), "");
+            assert_eq!(picker.delegate.search_options, restored_options);
+        });
+        cx.dispatch_action(menu::Cancel);
+        cx.run_until_parked();
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            let editor = cx.new(|cx| {
+                let mut editor = Editor::multi_line(window, cx);
+                editor.set_text("O.E(", window, cx);
+                editor.select_all(&editor::actions::SelectAll, window, cx);
+                editor
+            });
+            workspace.add_item_to_active_pane(Box::new(editor), None, true, window, cx);
+        });
+        let picker = open_text_finder(&workspace, cx).await;
+        picker.read_with(cx, |picker, cx| {
+            assert_eq!(picker.query(cx), "O\\.E\\(");
+            assert_eq!(picker.delegate.search_options, restored_options);
         });
     }
 

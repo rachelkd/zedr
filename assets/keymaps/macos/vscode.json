@@ -52,6 +52,13 @@
     },
   },
   {
+    "context": "TextFinder || (TextFinder > Picker > Editor)",
+    "use_key_equivalents": true,
+    "bindings": {
+      "alt-cmd-r": "search::ToggleRegex",
+    },
+  },
+  {
     "context": "Workspace",
     "use_key_equivalents": true,
     "bindings": {

@@ -72,6 +72,12 @@
     },
   },
   {
+    "context": "TextFinder || (TextFinder > Picker > Editor)",
+    "bindings": {
+      "alt-cmd-/": "search::ToggleRegex",
+    },
+  },
+  {
     "context": "ProjectPanel",
     "bindings": {
       "f2": "project_panel::Rename",

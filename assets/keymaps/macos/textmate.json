@@ -67,6 +67,12 @@
     },
   },
   {
+    "context": "TextFinder || (TextFinder > Picker > Editor)",
+    "bindings": {
+      "alt-cmd-r": "search::ToggleRegex",
+    },
+  },
+  {
     "context": "ProjectPanel",
     "bindings": {
       "cmd-backspace": ["project_panel::Trash", { "skip_prompt": true }],

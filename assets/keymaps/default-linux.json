@@ -1286,6 +1286,17 @@
     },
   },
   {
+    "context": "TextFinder || (TextFinder > Picker > Editor)",
+    "bindings": {
+      "alt-c": "search::ToggleCaseSensitive",
+      "alt-w": "search::ToggleWholeWord",
+      "ctrl-alt-shift-r": "search::ToggleRegex",
+      "ctrl-alt-shift-x": "search::ToggleRegex",
+      "alt-r": "search::ToggleRegex",
+      "ctrl-shift-i": "search::ToggleIncludeIgnored",
+    },
+  },
+  {
     "context": "CommandPalette || (CommandPalette > Picker > Editor)",
     "bindings": {
       "shift-backspace": "command_palette::RemoveSelected",

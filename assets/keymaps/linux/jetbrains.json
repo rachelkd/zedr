@@ -115,6 +115,14 @@
     },
   },
   {
+    "context": "TextFinder || (TextFinder > Picker > Editor)",
+    "bindings": {
+      "alt-c": "search::ToggleCaseSensitive",
+      "alt-x": "search::ToggleRegex",
+      "alt-w": "search::ToggleWholeWord",
+    },
+  },
+  {
     "context": "Workspace",
     "bindings": {
       "ctrl-shift-f12": "workspace::ToggleAllDocks",
