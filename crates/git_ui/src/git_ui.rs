@@ -1,6 +1,6 @@
 use anyhow::anyhow;
 use commit_modal::CommitModal;
-use editor::{Editor, actions::DiffClipboardWithSelectionData, scroll::Autoscroll};
+use editor::{Editor, actions::DiffClipboardWithSelectionData};
 
 use workspace::{Toast, notifications::NotificationId};
 
@@ -52,6 +52,7 @@ mod git_panel_settings;
 pub mod git_picker;
 mod git_runtime_diagnostics;
 mod git_timestamp;
+mod matching_cursor;
 pub mod multi_diff_view;
 pub mod picker_prompt;
 pub mod project_diff;
@@ -368,20 +369,7 @@ fn open_file_diff(
     let cursor = workspace
         .upgrade()
         .and_then(|workspace| workspace.read(cx).active_item_as::<Editor>(cx))
-        .and_then(|editor| {
-            editor.update(cx, |editor, cx| {
-                let head = editor.selections.newest_anchor().head();
-                let (anchor, _) = editor
-                    .buffer()
-                    .read(cx)
-                    .snapshot(cx)
-                    .anchor_to_buffer_anchor(head)?;
-                let autoscroll = editor
-                    .cursor_top_offset(cx)
-                    .map_or_else(Autoscroll::center, Autoscroll::top_relative);
-                Some((anchor, autoscroll))
-            })
-        });
+        .and_then(|editor| editor.update(cx, matching_cursor::cursor));
     window.defer(cx, move |window, cx| {
         SoloDiffView::open_or_focus(
             entry,

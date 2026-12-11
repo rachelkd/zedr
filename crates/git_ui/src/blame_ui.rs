@@ -273,6 +273,7 @@ impl BlameRenderer for GitBlameRenderer {
                             let repository = repository.clone();
                             let workspace = workspace.clone();
                             move |_, window, cx| {
+                                crate::matching_cursor::remember_blame_source(&workspace, cx);
                                 CommitView::open(
                                     blame_entry.sha.to_string(),
                                     repository.downgrade(),
@@ -518,6 +519,9 @@ impl BlameRenderer for GitBlameRenderer {
                                                         .color(Color::Muted),
                                                 )
                                                 .on_click(move |_, window, cx| {
+                                                    crate::matching_cursor::remember_blame_source(
+                                                        &workspace, cx,
+                                                    );
                                                     CommitView::open(
                                                         commit_summary.sha.clone().into(),
                                                         repository.downgrade(),
@@ -556,6 +560,7 @@ impl BlameRenderer for GitBlameRenderer {
         window: &mut Window,
         cx: &mut App,
     ) {
+        crate::matching_cursor::remember_blame_source(&workspace, cx);
         CommitView::open(
             blame_entry.sha.to_string(),
             repository.downgrade(),
@@ -659,6 +664,7 @@ fn open_buffer_blame_at_revision(
     window: &mut Window,
     cx: &mut App,
 ) {
+    crate::matching_cursor::remember_blame_source(&workspace, cx);
     window
         .spawn(cx, {
             let workspace = workspace.clone();
@@ -745,6 +751,7 @@ fn open_buffer_blame_at_revision(
                         )
                     });
                     editor.update(cx, |editor, cx| editor.set_blame(git_blame, window, cx));
+                    crate::matching_cursor::go_to_blame_line(revision, &editor, window, cx);
                     workspace.add_item_to_active_pane(Box::new(editor), None, true, window, cx);
                 })
             }
@@ -762,6 +769,7 @@ fn activate_existing_blame_editor(
 ) -> bool {
     match existing_blame_editor(workspace, repository, path, revision, cx) {
         Some(existing) => {
+            crate::matching_cursor::go_to_blame_line(revision, &existing, window, cx);
             workspace.activate_item(&existing, true, true, window, cx);
             true
         }

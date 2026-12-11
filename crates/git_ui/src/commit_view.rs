@@ -665,6 +665,7 @@ impl CommitView {
                 }
             });
         });
+        crate::matching_cursor::reveal_blame_line(&self.commit.sha, &self.editor, window, cx);
     }
 
     fn render_shallow_boundary_notice(&self, cx: &App) -> impl IntoElement {
@@ -838,6 +839,9 @@ impl CommitView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if crate::matching_cursor::open_file_at_head(&self.editor, &self.repository, window, cx) {
+            return;
+        }
         let Some(file) = self
             .editor
             .read(cx)
