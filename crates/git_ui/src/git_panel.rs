@@ -3046,6 +3046,7 @@ impl GitPanel {
                 entry,
                 repository.clone(),
                 Self::diff_base_for_section(section),
+                None,
                 self.workspace.clone(),
                 window,
                 cx,
@@ -10933,13 +10934,14 @@ pub(crate) fn commit_title_exceeds_limit(title: &str, max_length: usize) -> bool
 
 #[cfg(test)]
 mod tests {
-    use editor::SplittableEditor;
+    use editor::{SelectionEffects, SplittableEditor};
     use git::{
         repository::repo_path,
         status::{StatusCode, TrackedStatus, UnmergedStatus, UnmergedStatusCode},
     };
     use gpui::{Modifiers, TestAppContext, UpdateGlobal, VisualTestContext, px};
     use indoc::indoc;
+    use language::Point;
     use project::FakeFs;
     use search::{BufferSearchBar, buffer_search::Deploy};
     use serde_json::json;
@@ -13443,6 +13445,187 @@ mod tests {
                 .expect("OpenFileDiff should activate a solo diff");
             assert_eq!(view.read(cx).tab_content_text(0, cx), "partial.rs");
             assert_eq!(workspace.items_of_type::<SoloDiffView>(cx).count(), 3);
+        });
+    }
+
+    async fn setup_open_file_diff_at_cursor(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Workspace>, Entity<Editor>, VisualTestContext) {
+        let worktree_text: String = (0..40).map(|row| format!("line {row}\n")).collect();
+        let head_text = worktree_text
+            .replace("line 10\n", "old 10\n")
+            .replace("line 30\n", "old 30\n");
+        let (fs, project, workspace, panel, mut cx) = setup_git_panel_with_changes(
+            cx,
+            json!({
+                ".git": {},
+                "file.rs": worktree_text,
+            }),
+            &[("file.rs", StatusCode::Modified)],
+        )
+        .await;
+        fs.with_git_state(path!("/project/.git").as_ref(), true, |state| {
+            state
+                .head_contents
+                .insert(repo_path("file.rs"), head_text.clone().into());
+            state
+                .index_contents
+                .insert(repo_path("file.rs"), head_text.into());
+        })
+        .expect("fake repository should exist");
+        settle_git_panel(&project, &panel, &mut cx).await;
+
+        let project_path = project.read_with(&cx, |project, cx| {
+            project
+                .find_project_path(path!("/project/file.rs"), cx)
+                .expect("file.rs should have a project path")
+        });
+        let editor = workspace
+            .update_in(&mut cx, |workspace, window, cx| {
+                workspace.open_path(project_path, None, true, window, cx)
+            })
+            .await
+            .expect("file.rs should open")
+            .downcast::<Editor>()
+            .expect("file.rs should open in an editor");
+        cx.run_until_parked();
+
+        (workspace, editor, cx)
+    }
+
+    /// Activates the file editor, moves its cursor to `point` with
+    /// `scroll_top` as its first visible row, then runs `OpenFileDiff`.
+    fn open_file_diff_from_editor(
+        workspace: &Entity<Workspace>,
+        editor: &Entity<Editor>,
+        point: Point,
+        scroll_top: f64,
+        cx: &mut VisualTestContext,
+    ) -> (Entity<SoloDiffView>, Option<f64>) {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.activate_item(editor, true, true, window, cx);
+        });
+        editor.update_in(cx, |editor, window, cx| {
+            editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+                selections.select_ranges([point..point]);
+            });
+            editor.set_scroll_position(gpui::Point::new(0., scroll_top), window, cx);
+        });
+        cx.run_until_parked();
+        let editor_top_offset = editor.update(cx, |editor, cx| editor.cursor_top_offset(cx));
+
+        cx.dispatch_action(git::OpenFileDiff);
+        cx.run_until_parked();
+        let view = workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_item_as::<SoloDiffView>(cx)
+                .expect("OpenFileDiff should activate a solo diff")
+        });
+        (view, editor_top_offset)
+    }
+
+    fn solo_diff_editor(view: &Entity<SoloDiffView>, cx: &App) -> Entity<SplittableEditor> {
+        view.read(cx)
+            .as_searchable(view, cx)
+            .and_then(|searchable| searchable.act_as_type(TypeId::of::<SplittableEditor>(), cx))
+            .and_then(|entity| entity.downcast::<SplittableEditor>().ok())
+            .expect("SoloDiffView should wrap a split editor")
+    }
+
+    fn cursor_buffer_point(editor: &Entity<Editor>, cx: &App) -> Point {
+        let editor = editor.read(cx);
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let (anchor, buffer) = snapshot
+            .anchor_to_buffer_anchor(editor.selections.newest_anchor().head())
+            .expect("cursor should be in a buffer");
+        language::ToPoint::to_point(&anchor, buffer)
+    }
+
+    #[gpui::test]
+    async fn test_open_file_diff_at_editor_cursor(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (workspace, editor, mut cx) = setup_open_file_diff_at_cursor(cx).await;
+
+        let (view, editor_top_offset) =
+            open_file_diff_from_editor(&workspace, &editor, Point::new(20, 3), 15., &mut cx);
+        assert_eq!(editor_top_offset, Some(5.));
+        let rhs_editor = cx.read(|cx| solo_diff_editor(&view, cx).read(cx).rhs_editor().clone());
+        cx.read(|cx| assert_eq!(cursor_buffer_point(&rhs_editor, cx), Point::new(20, 3)));
+        assert_eq!(
+            rhs_editor.update(&mut cx, |editor, cx| editor.cursor_top_offset(cx)),
+            editor_top_offset,
+        );
+
+        let (reused_view, _) =
+            open_file_diff_from_editor(&workspace, &editor, Point::new(35, 2), 25., &mut cx);
+        assert_eq!(reused_view, view);
+        workspace.read_with(&cx, |workspace, cx| {
+            assert_eq!(workspace.items_of_type::<SoloDiffView>(cx).count(), 1);
+        });
+        cx.read(|cx| assert_eq!(cursor_buffer_point(&rhs_editor, cx), Point::new(35, 2)));
+
+        cx.update(|_window, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.editor.diff_view_style = Some(settings::DiffViewStyle::Split);
+                })
+            });
+        });
+        cx.run_until_parked();
+
+        let (split_view, editor_top_offset) =
+            open_file_diff_from_editor(&workspace, &editor, Point::new(12, 1), 8., &mut cx);
+        assert_eq!(split_view, view);
+        let split_editor = cx.read(|cx| solo_diff_editor(&view, cx));
+        let lhs_editor = cx.read(|cx| {
+            let split_editor = split_editor.read(cx);
+            assert!(split_editor.is_split());
+            split_editor
+                .lhs_editor()
+                .expect("split view should have a left side")
+                .clone()
+        });
+        cx.read(|cx| assert_eq!(cursor_buffer_point(&rhs_editor, cx), Point::new(12, 1)));
+        assert_eq!(
+            rhs_editor.update(&mut cx, |editor, cx| editor.cursor_top_offset(cx)),
+            editor_top_offset,
+        );
+        let rhs_scroll_position = rhs_editor.update_in(&mut cx, |editor, window, cx| {
+            editor.snapshot(window, cx).scroll_position()
+        });
+        let lhs_scroll_position = lhs_editor.update_in(&mut cx, |editor, window, cx| {
+            editor.snapshot(window, cx).scroll_position()
+        });
+        assert_eq!(lhs_scroll_position, rhs_scroll_position);
+    }
+
+    #[gpui::test]
+    async fn test_open_file_diff_outside_excerpts_goes_to_next_hunk(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.git.get_or_insert_default().file_diff =
+                        Some(settings::FileDiffSettingsContent {
+                            show_full_file: Some(false),
+                        });
+                })
+            });
+        });
+        let (workspace, editor, mut cx) = setup_open_file_diff_at_cursor(cx).await;
+
+        let (view, _) =
+            open_file_diff_from_editor(&workspace, &editor, Point::new(20, 0), 15., &mut cx);
+        let rhs_editor = cx.read(|cx| solo_diff_editor(&view, cx).read(cx).rhs_editor().clone());
+        cx.read(|cx| assert_eq!(cursor_buffer_point(&rhs_editor, cx), Point::new(30, 0)));
+
+        open_file_diff_from_editor(&workspace, &editor, Point::new(38, 0), 25., &mut cx);
+        cx.read(|cx| assert_eq!(cursor_buffer_point(&rhs_editor, cx), Point::new(10, 0)));
+
+        open_file_diff_from_editor(&workspace, &editor, Point::new(11, 2), 5., &mut cx);
+        cx.read(|cx| assert_eq!(cursor_buffer_point(&rhs_editor, cx), Point::new(11, 2)));
+        workspace.read_with(&cx, |workspace, cx| {
+            assert_eq!(workspace.items_of_type::<SoloDiffView>(cx).count(), 1);
         });
     }
 

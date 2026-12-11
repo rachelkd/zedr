@@ -1,6 +1,6 @@
 use anyhow::anyhow;
 use commit_modal::CommitModal;
-use editor::{Editor, actions::DiffClipboardWithSelectionData};
+use editor::{Editor, actions::DiffClipboardWithSelectionData, scroll::Autoscroll};
 
 use workspace::{Toast, notifications::NotificationId};
 
@@ -365,9 +365,34 @@ fn open_file_diff(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let cursor = workspace
+        .upgrade()
+        .and_then(|workspace| workspace.read(cx).active_item_as::<Editor>(cx))
+        .and_then(|editor| {
+            editor.update(cx, |editor, cx| {
+                let head = editor.selections.newest_anchor().head();
+                let (anchor, _) = editor
+                    .buffer()
+                    .read(cx)
+                    .snapshot(cx)
+                    .anchor_to_buffer_anchor(head)?;
+                let autoscroll = editor
+                    .cursor_top_offset(cx)
+                    .map_or_else(Autoscroll::center, Autoscroll::top_relative);
+                Some((anchor, autoscroll))
+            })
+        });
     window.defer(cx, move |window, cx| {
-        SoloDiffView::open_or_focus(entry, repository, diff_base, workspace.clone(), window, cx)
-            .detach_and_notify_err(workspace, window, cx);
+        SoloDiffView::open_or_focus(
+            entry,
+            repository,
+            diff_base,
+            cursor,
+            workspace.clone(),
+            window,
+            cx,
+        )
+        .detach_and_notify_err(workspace, window, cx);
     });
 }
 

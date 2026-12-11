@@ -6,9 +6,10 @@ use anyhow::{Context as _, Result};
 use buffer_diff::DiffHunkSecondaryStatus;
 use editor::{
     DefaultDiffHunkRenderer, DiffHunkRenderer, DiffStyleControls, Direction, Editor, EditorEvent,
-    EditorSettings, SplittableEditor, ToggleSplitDiff,
+    EditorSettings, SelectionEffects, SplittableEditor, ToggleSplitDiff,
     actions::{GoToHunk, GoToPreviousHunk},
     file_status_label_color,
+    scroll::Autoscroll,
 };
 use git::{
     Commit, Restore, StageAndNext, StageFile, ToggleStaged, UnstageAndNext, UnstageFile,
@@ -19,7 +20,7 @@ use gpui::{
     Focusable, HighlightStyle, IntoElement, Render, Subscription, Task, WeakEntity, Window,
 };
 use language::{Anchor, Buffer, HighlightedText, OffsetRangeExt as _, Point};
-use multi_buffer::{MultiBuffer, PathKey, excerpt_context_lines};
+use multi_buffer::{MultiBuffer, PathKey, ToPoint as _, excerpt_context_lines};
 use project::{
     Project, ProjectPath,
     git_store::{
@@ -70,10 +71,15 @@ pub struct SoloDiffView {
 }
 
 impl SoloDiffView {
+    /// Moves the view's cursor to the `cursor` buffer position, or to the next
+    /// hunk after it when the diff doesn't show it. Without a `cursor`, a new
+    /// view starts on the file's first hunk and an existing view keeps its
+    /// cursor.
     pub fn open_or_focus(
         entry: GitStatusEntry,
         repository: Entity<Repository>,
         diff_base: DiffBase,
+        cursor: Option<(Anchor, Autoscroll)>,
         workspace: WeakEntity<Workspace>,
         window: &mut Window,
         cx: &mut App,
@@ -94,6 +100,12 @@ impl SoloDiffView {
             workspace.update(cx, |workspace, cx| {
                 workspace.activate_item(&existing, true, true, window, cx);
             });
+            if cursor.is_some() {
+                let editor = existing.read(cx).editor.read(cx).rhs_editor().clone();
+                editor.update(cx, |editor, cx| {
+                    Self::move_cursor(editor, cursor, window, cx)
+                });
+            }
             return Task::ready(Ok(existing));
         }
 
@@ -127,6 +139,7 @@ impl SoloDiffView {
                         repo_path,
                         diff_base,
                         loaded_diff_buffer,
+                        cursor,
                         workspace_handle,
                         window,
                         cx,
@@ -194,6 +207,7 @@ impl SoloDiffView {
         repo_path: RepoPath,
         diff_base: DiffBase,
         loaded_diff_buffer: LoadedDiffBuffer,
+        cursor: Option<(Anchor, Autoscroll)>,
         workspace: Entity<Workspace>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -225,15 +239,7 @@ impl SoloDiffView {
                 editor.set_read_only(is_read_only);
                 editor.set_should_serialize(false, cx);
                 editor.set_allow_git_diff_scrollbar_markers(showing_full_file, cx);
-                let snapshot = editor.snapshot(window, cx);
-                editor.go_to_hunk_before_or_after_position(
-                    &snapshot,
-                    language::Point::new(0, 0),
-                    Direction::Next,
-                    true,
-                    window,
-                    cx,
-                );
+                Self::move_cursor(editor, cursor, window, cx);
             });
             editor
         });
@@ -265,6 +271,43 @@ impl SoloDiffView {
             load_diff_base_task: None,
             _settings_subscription: settings_subscription,
         }
+    }
+
+    /// Moves the cursor to the given buffer position when an excerpt shows it,
+    /// otherwise to the next hunk after it. Without a position in the display
+    /// buffer, such as in the staged diff, moves it to the first hunk.
+    fn move_cursor(
+        editor: &mut Editor,
+        cursor: Option<(Anchor, Autoscroll)>,
+        window: &mut Window,
+        cx: &mut Context<Editor>,
+    ) {
+        let snapshot = editor.snapshot(window, cx);
+        let buffer_snapshot = snapshot.buffer_snapshot();
+        if let Some((anchor, autoscroll)) = cursor
+            && let Some(anchor) = buffer_snapshot.anchor_in_excerpt(anchor)
+        {
+            editor.change_selections(
+                SelectionEffects::scroll(autoscroll).unfold(),
+                window,
+                cx,
+                |selections| selections.select_anchor_ranges([anchor..anchor]),
+            );
+            return;
+        }
+
+        // A position between excerpts resolves to the start of the next one.
+        let position = cursor
+            .and_then(|(anchor, _)| buffer_snapshot.anchor_in_buffer(anchor))
+            .map_or(Point::zero(), |anchor| anchor.to_point(buffer_snapshot));
+        editor.go_to_hunk_before_or_after_position(
+            &snapshot,
+            position,
+            Direction::Next,
+            true,
+            window,
+            cx,
+        );
     }
 
     fn build_multibuffer(
@@ -1159,6 +1202,7 @@ mod tests {
                     entry.clone(),
                     repository.clone(),
                     DiffBase::Index,
+                    None,
                     workspace_handle.clone(),
                     window,
                     cx,
@@ -1256,6 +1300,7 @@ mod tests {
                     entry,
                     repository,
                     DiffBase::Staged,
+                    None,
                     workspace_handle,
                     window,
                     cx,
