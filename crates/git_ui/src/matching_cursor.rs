@@ -282,7 +282,7 @@ pub(crate) fn go_to_blame_line(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::commit_view::{GitBlob, build_buffer};
     use editor::{
@@ -341,7 +341,7 @@ mod tests {
 
     /// Adds a commit view's editor showing `file.txt` change from `old_text`
     /// to `new_text`.
-    async fn add_commit_editor(
+    pub(crate) async fn add_commit_editor(
         old_text: &str,
         new_text: String,
         style: DiffViewStyle,

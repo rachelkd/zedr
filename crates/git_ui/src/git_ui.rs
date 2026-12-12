@@ -60,6 +60,7 @@ pub(crate) mod remote_output;
 pub mod repository_selector;
 pub mod solo_diff_view;
 mod source_picker;
+mod stage_file;
 pub mod staged_diff;
 pub mod stash_picker;
 pub mod text_diff_view;
@@ -109,6 +110,7 @@ pub fn init(cx: &mut App) {
 
     cx.observe_new(|editor: &mut Editor, _, cx| {
         conflict_view::register_editor(editor, editor.buffer().clone(), cx);
+        stage_file::register(editor, cx);
     })
     .detach();
 
