@@ -435,7 +435,7 @@ impl Editor {
                 if !editor.focus_handle(cx).contains_focused(window, cx) {
                     return;
                 }
-                if window.is_action_available_in(&action, &focus_handle) {
+                if window.is_action_available_in(&action, &focus_handle, cx) {
                     focus_handle.dispatch_action(&action, window, cx);
                 } else {
                     action
