@@ -19,7 +19,7 @@ export CARGO_TARGET_DIR="$PWD/target"
 export CARGO_PROFILE_TEST_DEBUG=0
 export CARGO_PROFILE_DEV_DEBUG=0
 cargo test --locked --lib --features gpui_platform/runtime_shaders \
-    -p auto_update -p gpui_platform -p ui -p workspace -p editor -p picker_preview -p diagnostics -p lsp_locations \
+    -p auto_update -p remote_server -p ui -p workspace -p editor -p picker_preview -p diagnostics -p lsp_locations \
     -p outline -p project_symbols -p call_hierarchy -p file_finder -p project_bookmarks \
     -p tab_switcher -p search -p git_ui -p keymap_editor -p vim
 if [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
